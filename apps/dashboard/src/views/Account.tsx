@@ -1,0 +1,130 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { dashboardApiBaseUrl } from "../api-client";
+
+interface AccountInfo {
+  email: string;
+  current: string;
+  sessions: { id: string; userAgent: string; createdAt: string; expiresAt: string }[];
+}
+
+async function request(path: string, body?: Record<string, string>) {
+  const response = await fetch(dashboardApiBaseUrl() + "/v1/auth/" + path, {
+    credentials: "include", cache: "no-store",
+    ...(body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {})
+  });
+  if (response.status === 401) return null;
+  if (response.status === 429) throw new Error("Too many requests. Try again in ten minutes.");
+  if (!response.ok) throw new Error(path === "magic-link/consume"
+    ? "This link is invalid or expired. Request a new one in this browser."
+    : "The request failed. Check your connection and try again.");
+  return response.json();
+}
+
+export function Account({ onChange }: { onChange: () => void }) {
+  const [account, setAccount] = useState<AccountInfo | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const current = useRef<string | null>(null);
+  const generation = useRef(0);
+
+  const refresh = useCallback(async (action?: string, body?: Record<string, string>) => {
+    const id = ++generation.current;
+    if (action) setBusy(true);
+    setError("");
+    try {
+      if (action) await request(action, body ?? {});
+      if (id !== generation.current) return;
+      if (action === "magic-link/request") {
+        setWaiting(true);
+        return;
+      }
+      const result: AccountInfo | null = await request("sessions");
+      if (id !== generation.current) return;
+      if (current.current !== (result?.current ?? null) || action === "magic-link/consume") onChange();
+      current.current = result?.current ?? null;
+      setAccount(result);
+      if (result || action) setWaiting(false);
+    } catch (err) {
+      if (id !== generation.current) return;
+      setAccount(null);
+      setError(err instanceof Error ? err.message : "Unable to check your session.");
+    } finally {
+      if (id === generation.current) setBusy(false);
+    }
+  }, [onChange]);
+
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    const token = new URLSearchParams(location.hash.slice(1)).get("login");
+    if (token) {
+      history.replaceState(null, "", location.pathname + location.search);
+      void refresh("magic-link/consume", { token });
+    } else {
+      void refresh();
+    }
+  }, [refresh]);
+
+  useEffect(() => {
+    if (busy) return;
+    const check = () => { if (!document.hidden) void refresh(); };
+    window.addEventListener("focus", check);
+    const timer = window.setInterval(check, 60000);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", check);
+    };
+  }, [refresh, busy]);
+
+  function signIn(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    void refresh("magic-link/request", { email: String(new FormData(e.currentTarget).get("email")) });
+  }
+  const revoke = (target: string) => void refresh("sessions/revoke", { target });
+
+  return (
+    <div className="account">
+      <div className="vhead">
+        <h1>{account ? "Account" : "Sign in to Wenvy"}</h1>
+        <p>{account?.email ?? "Use your email to manage browser sessions. CLI sync uses a separate service token."}</p>
+      </div>
+      {error && <p role="alert" className="sync__error">{error}</p>}
+      {busy && <p role="status" className="sync__note">Checking your session…</p>}
+      {account ? (
+        <section className="sync">
+          <div className="sync__head">
+            <h2 className="sect">Active sessions</h2>
+            <button className="chip" disabled={busy} onClick={() => revoke("all")}>Sign out everywhere</button>
+          </div>
+          {account.sessions.map(session => (
+            <div key={session.id} className="device">
+              <div>
+                <b>{session.id === account.current ? "This browser" : "Other browser"}</b>
+                <p>{session.userAgent}</p>
+                <p>Signed in {new Date(session.createdAt).toLocaleString()} · Expires {new Date(session.expiresAt).toLocaleString()}</p>
+              </div>
+              <button className="chip" disabled={busy} onClick={() => revoke(session.id)}>
+                {session.id === account.current ? "Sign out" : "Revoke"}
+              </button>
+            </div>
+          ))}
+        </section>
+      ) : waiting ? (
+        <div className="sync sync__head">
+          <p role="status">Check your email. Open the link in this browser within ten minutes.</p>
+          <button className="chip" disabled={busy} onClick={() => void refresh("magic-link/cancel")}>Cancel</button>
+        </div>
+      ) : (
+        <form onSubmit={signIn} className="sync email-form">
+          <label className="field">
+            <span>Email address</span>
+            <input required type="email" name="email" autoComplete="email" maxLength={254} disabled={busy} />
+          </label>
+          <button className="sync__button" disabled={busy}>Send sign-in link</button>
+        </form>
+      )}
+    </div>
+  );
+}

@@ -30,8 +30,10 @@ function namespace(Coordinator: typeof AuthTokenCoordinator | typeof RateLimitCo
   };
 }
 
-export function loginHarness() {
-  const app = createHonoApp();
+function loginHarness() {
+  const app = createHonoApp({ sessions: {
+    issue: async () => true, list: async () => null, revoke: async () => "unauthorized"
+  } });
   const send = vi.fn(async (_msg: unknown) => {});
   const env = {
     AUTH_TOKEN_COORDINATOR: namespace(AuthTokenCoordinator),
@@ -73,6 +75,12 @@ it("binds a queued link to the initiating cookie and redeems it once under conte
   const redeem = () => post("consume", { token }, browser);
   const results = await Promise.all([redeem(), redeem()]);
   expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+  const session = results.find(r => r.ok)!.headers.get("set-cookie")!;
+  expect(session).toContain("__Host-wenvy-session=");
+  expect(session).toContain("SameSite=Strict");
+  expect(session).toContain("HttpOnly");
+  expect(session).toContain("Secure");
+  expect(session).not.toContain("Domain=");
   for (const response of results) expect(await response.text()).not.toContain("example.test");
 });
 
@@ -108,4 +116,24 @@ it("keeps the provider idempotency key on retry and reports only safe terminal m
   sink.mockResolvedValueOnce(new Response("sensitive data", { status: 400 }));
   await deliver();
   expect(log.mock.calls).toEqual([["mail.delivery.failed", { messageId: "fixture", status: 400 }]]);
+});
+
+it("restricts credentialed session requests to the dashboard and JSON", async () => {
+  const revoke = vi.fn(async () => "current" as const);
+  const app = createHonoApp({ sessions: { issue: async () => true, list: async () => null, revoke } });
+  const url = "https://api.wenvy.dev/v1/auth/sessions/revoke";
+  const post = (origin: string, contentType: string, cookie = "__Host-wenvy-session=fixture") =>
+    app.request(url, { method: "POST", headers: { origin, cookie, "content-type": contentType },
+      body: JSON.stringify({ target: "current" }) });
+  const dashboard = "https://dash.wenvy.dev";
+  expect((await post("http://127.0.0.1:4322", "application/json")).status).toBe(403);
+  expect((await post("https://wenvy.dev", "application/json")).status).toBe(403);
+  expect((await post(dashboard, "text/plain")).status).toBe(400);
+  expect((await post(dashboard, "application/json", "")).status).toBe(401);
+  expect(revoke).not.toHaveBeenCalled();
+  const result = await post(dashboard, "application/json");
+  expect(result.status).toBe(200);
+  expect(result.headers.get("cache-control")).toBe("no-store");
+  expect(result.headers.get("set-cookie")).toContain("Max-Age=0");
+  expect(revoke).toHaveBeenCalledWith(expect.stringMatching(/^[0-9a-f]{64}$/), "current");
 });

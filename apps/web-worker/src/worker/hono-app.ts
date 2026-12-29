@@ -1,3 +1,4 @@
+import type { SessionStore } from "./persistence/postgres/web-sessions.js";
 import { registerMagicLinks } from "./magic-link.js";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -36,6 +37,7 @@ type AppBindings = {
 type AppContext = Context<AppBindings>;
 
 interface HonoAppOptions {
+  readonly sessions?: SessionStore;
   readonly serviceAccountTokenRepository?: ServiceAccountTokenRepository;
 }
 
@@ -91,7 +93,7 @@ export function createHonoApp(options: HonoAppOptions = {}): Hono<AppBindings> {
 
   app.get("/openapi.json", (context) => context.json(openApiDocument));
 
-  registerMagicLinks(app);
+  registerMagicLinks(app, options.sessions);
 
   app.post("/v1/repos/:repoId/branches/:branch/push/intent", async (context) => {
     const repoId = context.req.param("repoId");

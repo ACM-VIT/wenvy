@@ -11,3 +11,25 @@ node --input-type=module -e 'import { createMailbox } from "./tests/support/mail
 ~~~
 
 Read test mail from http://127.0.0.1:8025/emails using the X-Test-Mailbox header set to local. Stop the sink to discard the messages. Local sign-ins cannot send through the external provider.
+
+## Web sessions and browser verification
+
+Apply migrations/postgres/0005-web-sessions.sql before enabling login. Each successful redemption issues a seven-day, host-only HttpOnly session cookie. On HTTPS the name has a __Host- prefix and Secure is required. All account requests require the exact dashboard origin. The server stores only a hash of the bearer cookie and checks expiry, status and revocation on each request. Users can sign out from Account, revoke another browser or end all sessions. These sessions do not authorize service-token sync.
+
+For the browser test, create an empty disposable database on loopback. Set WENVY_TEST_DATABASE to its connection URL in each relevant shell. The test updates expiry only for its own randomly generated test address. Stop any manually started mailbox first. Use three terminals from the repository root.
+
+~~~bash
+# 1. Worker
+psql "$WENVY_TEST_DATABASE" -v ON_ERROR_STOP=1 -f migrations/postgres/0005-web-sessions.sql
+export CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_WENVY_DB="$WENVY_TEST_DATABASE"
+pnpm exec wrangler dev --local --ip 127.0.0.1 --port 8787 --local-upstream 127.0.0.1:8787 --upstream-protocol http --var LOCAL_MAIL_SINK:true
+
+# 2. Dashboard
+VITE_WENVY_API_URL=http://127.0.0.1:8787 pnpm dashboard:dev
+
+# 3. Disposable browsers and mailbox
+pnpm exec playwright install chromium
+pnpm test:browser
+~~~
+
+Keep the port on the local upstream so Wrangler preserves the dashboard origin in response headers. The browser suite starts and stops its own loopback mailbox. It uses disposable Playwright profiles and can use an installed Chromium through CHROMIUM_EXECUTABLE.

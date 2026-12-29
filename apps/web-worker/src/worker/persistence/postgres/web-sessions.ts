@@ -1,0 +1,87 @@
+import { Client } from "pg";
+
+export interface WebSession {
+  id: string;
+  userAgent: string;
+  createdAt: Date;
+  expiresAt: Date;
+}
+
+export interface SessionStore {
+  issue(email: string, hash: string, agent: string, seconds: number): Promise<boolean>;
+  list(hash: string): Promise<{ email: string; current: string; sessions: WebSession[] } | null>;
+  revoke(hash: string, target: string): Promise<"unauthorized" | "missing" | "current" | "other">;
+}
+
+export class PostgresSessions implements SessionStore {
+  constructor(private readonly connectionString: string) {}
+
+  private async transaction<T>(run: (client: Client) => Promise<T>) {
+    const db = new Client({ connectionString: this.connectionString });
+    await db.connect();
+    try {
+      await db.query("BEGIN");
+      const result = await run(db);
+      await db.query("COMMIT");
+      return result;
+    } catch (error) {
+      await db.query("ROLLBACK");
+      throw error;
+    } finally {
+      await db.end();
+    }
+  }
+
+  issue(email: string, hash: string, agent: string, seconds: number) {
+    return this.transaction(async db => {
+      // Serialize simultaneous first sign-ins for the same address.
+      await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [email]);
+      const existing = await db.query("SELECT user_id FROM user_emails WHERE email = $1", [email]);
+      let userId = existing.rows[0]?.user_id;
+      if (!userId) {
+        const created = await db.query("INSERT INTO users DEFAULT VALUES RETURNING id");
+        userId = created.rows[0].id;
+        await db.query("INSERT INTO user_emails(email, user_id) VALUES ($1, $2)", [email, userId]);
+      }
+      const result = await db.query(
+        `INSERT INTO web_sessions(user_id, email, session_token_hash, user_agent, expires_at)
+         SELECT id, $2, $3, $4, now() + $5 * interval '1 second'
+         FROM users WHERE id = $1 AND status = 'active'`, [userId, email, hash, agent, seconds]);
+      return result.rowCount === 1;
+    });
+  }
+
+  private async current(db: Client, hash: string) {
+    const active = await db.query<{ id: string; user_id: string; email: string }>(
+      `SELECT s.id, s.user_id, s.email FROM web_sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.session_token_hash = $1 AND s.revoked_at IS NULL
+         AND s.expires_at > now() AND u.status = 'active'`, [hash]);
+    return active.rows[0];
+  }
+
+  list(hash: string) {
+    return this.transaction(async db => {
+      const session = await this.current(db, hash);
+      if (!session) return null;
+      const active = await db.query<WebSession>(
+        `SELECT id, user_agent AS "userAgent", created_at AS "createdAt", expires_at AS "expiresAt"
+         FROM web_sessions WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()
+         ORDER BY created_at DESC`, [session.user_id]);
+      return { email: session.email, current: session.id, sessions: active.rows };
+    });
+  }
+
+  revoke(hash: string, target: string) {
+    return this.transaction<"unauthorized" | "missing" | "current" | "other">(async db => {
+      const session = await this.current(db, hash);
+      if (!session) return "unauthorized";
+      const id = target === "current" ? session.id : target === "all" ? null : target;
+      const revoked = await db.query(
+        `UPDATE web_sessions SET revoked_at = now()
+         WHERE user_id = $1 AND ($2::uuid IS NULL OR id = $2::uuid)
+           AND revoked_at IS NULL AND expires_at > now() RETURNING id`, [session.user_id, id]);
+      if (!revoked.rowCount) return "missing";
+      return revoked.rows.some(row => row.id === session.id) ? "current" : "other";
+    });
+  }
+}

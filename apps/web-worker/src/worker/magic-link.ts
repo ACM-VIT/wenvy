@@ -3,6 +3,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import { sha256Hex } from "@wenvy/domain";
 import { consumeTokenRequestSchema } from "@wenvy/contracts";
+import { PostgresSessions, type SessionStore } from "./persistence/postgres/web-sessions.js";
 import type { WorkerEnv } from "./worker-env.js";
 
 export type WebContext = Context<{ Bindings: WorkerEnv }>;
@@ -42,7 +43,15 @@ async function allow(c: WebContext, key: string, limit: number) {
   return response.ok;
 }
 
-export function registerMagicLinks(app: Hono<{ Bindings: WorkerEnv }>) {
+const sessionSeconds = 60 * 60 * 24 * 7;
+
+async function sessionHash(c: WebContext) {
+  const token = getCookie(c, cookieName(c, "session"));
+  return token ? sha256Hex(token) : null;
+}
+
+export function registerMagicLinks(app: Hono<{ Bindings: WorkerEnv }>, store?: SessionStore) {
+  const sessions = (c: WebContext) => store ?? new PostgresSessions(c.env.WENVY_DB.connectionString);
   app.use("/v1/auth/*", async (c, next) => {
     c.header("Cache-Control", "no-store");
     if (c.req.header("Origin") !== dashboardOrigin(c)) return c.json({ error: "untrusted-origin" }, 403);
@@ -85,8 +94,38 @@ export function registerMagicLinks(app: Hono<{ Bindings: WorkerEnv }>) {
       method: "POST", body: JSON.stringify({ browserFingerprintHash: await sha256Hex(cookie) })
     });
     if (!result.ok) return c.json({ error: "invalid-or-expired-link" }, 409);
-    const { consumedAt } = await result.json<{ consumedAt: string }>();
+    const { email, consumedAt } = await result.json<{ email: string; consumedAt: string }>();
+    const session = randomToken();
+    const agent = (c.req.header("User-Agent") ?? "Unknown browser").slice(0, 250);
+    if (!email || !await sessions(c).issue(email, await sha256Hex(session), agent, sessionSeconds)) {
+      return c.json({ error: "sign-in-unavailable" }, 403);
+    }
+    writeCookie(c, "session", session, sessionSeconds);
     writeCookie(c, "login", "", 0);
     return c.json({ status: "consumed", consumedAt });
+  });
+
+  app.post("/v1/auth/magic-link/cancel", c => {
+    writeCookie(c, "login", "", 0);
+    return c.json({ cancelled: true });
+  });
+
+  app.get("/v1/auth/sessions", async c => {
+    const hash = await sessionHash(c);
+    const account = hash && await sessions(c).list(hash);
+    if (!account) return c.json({ error: "signed-out" }, 401);
+    return c.json(account);
+  });
+
+  app.post("/v1/auth/sessions/revoke", async c => {
+    const hash = await sessionHash(c);
+    if (!hash) return c.json({ error: "signed-out" }, 401);
+    const { target } = z.object({ target: z.union([z.enum(["current", "all"]), z.string().uuid()]) })
+      .strict().parse(await c.req.json().catch(() => null));
+    const result = await sessions(c).revoke(hash, target);
+    if (result === "unauthorized") return c.json({ error: "signed-out" }, 401);
+    if (result === "missing") return c.json({ error: "session-not-found" }, 404);
+    if (result === "current") writeCookie(c, "session", "", 0);
+    return c.json({ signedOut: result === "current" });
   });
 }

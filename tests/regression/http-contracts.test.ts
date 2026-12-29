@@ -6,8 +6,11 @@ describe("HTTP contracts regression", () => {
     expect(Object.keys(openApiDocument.paths).sort()).toEqual([
       "/health",
       "/openapi.json",
+      "/v1/auth/magic-link/cancel",
       "/v1/auth/magic-link/consume",
       "/v1/auth/magic-link/request",
+      "/v1/auth/sessions",
+      "/v1/auth/sessions/revoke",
       "/v1/blobs/{commitId}",
       "/v1/envelopes/validate",
       "/v1/repos/{repoId}/branches/{branch}/blobs/{commitId}",
