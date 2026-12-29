@@ -1,4 +1,5 @@
 # System Design
+> For v1, the [proposed key and snapshot decision](crypto-and-key-management.md) takes precedence over older SSH recipient, key recovery and server-side rotation assumptions below. The current CLI transfers prepared bytes.
 
 ## 1. Objective
 

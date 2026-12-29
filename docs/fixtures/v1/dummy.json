@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "signingSeed": "0101010101010101010101010101010101010101010101010101010101010101",
+  "signingPublicKey": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "teamKey": "0404040404040404040404040404040404040404040404040404040404040404",
+  "repoKey": "0505050505050505050505050505050505050505050505050505050505050505",
+  "recipients": [
+    {
+      "seed": "0202020202020202020202020202020202020202020202020202020202020202",
+      "publicKey": "60346e7c911a5f6ba154129174cafe75b294ac3bbd5549632f48cec6266f8410",
+      "envelope": [
+        [
+          "team",
+          1,
+          "org_demo",
+          "team_demo",
+          1,
+          "device",
+          "860e170eddebdb6728684a11eae18cdd0543f1a8c37c0d2a8901107087812e6e",
+          "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e"
+        ],
+        "c7b7b7f5015f405f90fc4beb2f078ab5d0ad3a7f4e41d272f78e18817db5c33ed49299527afa979521ee3f02289daa5b00958963f5806d0d3d50b68b123ebe768111fc37c7a5413b668960eba5133934",
+        "1340005ea4b74344658aa45a44298685d6826db3e3b405df5f819269bb7721e4ae823746e022a768a8577b7fdac89cf6b976839a421eee597ffb091f198d7d09"
+      ]
+    },
+    {
+      "seed": "0303030303030303030303030303030303030303030303030303030303030303",
+      "publicKey": "75e270df2952c57ba8367ba8618c178f9fe50db2799d304e74e918d985686146",
+      "envelope": [
+        [
+          "team",
+          1,
+          "org_demo",
+          "team_demo",
+          1,
+          "recovery",
+          "7939aa6adf910037eb7f9ff105dd19d4345121549b3dfb84d5d6f24d28d36845",
+          "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e"
+        ],
+        "ddb4a038c8b1f8bbbf55506e8250fa2d1244bd30491e6a9b423e9d9749a47b68a75023139988eb95c1e3b07823bf94c0406f84a98787e20a75e51212505951c58fa94de08fac1d8eeceb1a2801f87a01",
+        "ffb60c4a0e32b09763d671f625d60ba25063ab7839157e014227ccd7245ab643200b6e1e1f91b1418749ee4e9d04c5e89b13e2685d68726967a16dbaf80d6604"
+      ]
+    }
+  ],
+  "repository": [
+    [
+      "repo",
+      1,
+      "org_demo",
+      "team_demo",
+      1,
+      "repo_demo_0000001",
+      1,
+      "f8ff7fe7b3b147ff63c453a6592cc86b9d7b2b37559489c0",
+      "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e"
+    ],
+    "3ccaf2798ba90d4e66f6823c74e19ca054926a861029e348f2dc37324c6d8e9a6b1ecdc0dd176ae974d8e730aaad629c",
+    "abb7a0a9820e038aa411ec2d785287665ab214bff00cbb5a998bdba245054c6e543fad3a271717e89bd18fe669d9d91fee252f19ca72d97c59f6379ea88b0905"
+  ],
+  "snapshot": [
+    [
+      "snapshot",
+      1,
+      "org_demo",
+      "repo_demo_0000001",
+      1,
+      "main",
+      "commit_demo_00001",
+      null,
+      1,
+      "3a4211377eebec77e1cd3cc07742ca4616f58f69d54b8248",
+      "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e"
+    ],
+    "c9fe7958a072bd76e90f5a2a060bfe70eb515aec30274e79bcdc7bad",
+    "c65f2030d08d079a34d02d79d10cae76b810848ee00fa3ac5575ea593a4dbf02020346640cc0d44bd93eff4c480fff1bdd2a79eae3b29c591de2a95ca6a5a102"
+  ],
+  "plaintext": "A=one\nB=two\n",
+  "negative": [
+    {
+      "field": "format",
+      "value": 2,
+      "error": "unsupported-version"
+    },
+    {
+      "field": "codec",
+      "value": 2,
+      "error": "unsupported-version"
+    },
+    {
+      "field": "recipient",
+      "value": "ssh-rsa",
+      "error": "unsupported-recipient"
+    }
+  ]
+}
