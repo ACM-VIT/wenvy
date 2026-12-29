@@ -23,3 +23,11 @@ cmp input.env restored.env
 This implements the snapshot record from the [v1 proposal](https://github.com/AdityaVKochar/wenvy/pull/2). Each signed header binds the scope, key epoch, commit, parent, codec, nonce and signer. Use --commit-id and --parent-commit-id to supply local metadata. The standalone reader verifies the bundle and record, not remote ancestry or authorization. Encryption does not invoke push. Export restores values, without comments or formatting, and refuses existing destinations. A nonzero exit means the operation failed.
 
 The disposable file contains both the repository key and a signing seed in plaintext. Keep it private, never add it to a snapshot or Git, and discard it and test exports after the exercise. This is an offline test provider only. Device storage, enrollment, roster checks and integration with push/pull remain separate work.
+
+## Branch state
+
+The friendly push command remembers a confirmed commit per normalized remote URL, repository and branch. A failed upload or lost response can be retried with the same bytes and options. The CLI reuses the pending commit and idempotency IDs. Run one writer at a time per local branch. The server still checks every expected head.
+
+A metadata-only pull checks the cached head without adopting unseen changes. To reconcile a conflict, pull with --output-file pointing to a separate file, compare locally, then push the reconciled artifact. A verified download updates the cache. Explicit --known-head and --expected-head override defaults. The low-level push:ciphertext command remains stateless.
+
+The ignored .wenvy/cache/branches directory contains only metadata. Pruning it loses pending retry IDs. After pruning, download the current branch before pushing. Use a null expected head only to initialize an empty branch.
