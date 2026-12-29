@@ -1,3 +1,4 @@
+import { demoSetup } from '../../../packages/terminal-client/src/demo'
 import { motion } from 'framer-motion'
 import { Koi } from './components/Koi'
 import { Logo } from './components/Logo'
@@ -42,20 +43,19 @@ export default function App() {
           </h1>
 
           <motion.p className="hero__hand" variants={item}>
-            don’t just manage secrets, version them.
+            version your environment snapshots.
           </motion.p>
 
           <motion.div className="hero__lede" variants={item}>
             <p>
-              A <strong>zero-knowledge</strong>, <strong>CLI-first</strong>, end-to-end encrypted platform that syncs your
-              {' '}<code>.env</code> the way Git syncs your code. Worker HTTPS routes coordinate policy, audit and blobs;
-              plaintext never leaves your machine.
+              Use the <strong>Wenvy CLI</strong> to normalize a sample <code>.env</code> locally
+              and transfer prepared files over HTTPS. The demo uses disposable data.
             </p>
           </motion.div>
 
           <motion.div className="hero__actions" variants={item}>
             <a className="btn btn--solid" href="#flow">see it push <span aria-hidden="true">→</span></a>
-            <a className="btn btn--ghost" href="#model">how the crypto works</a>
+            <a className="btn btn--ghost" href="#model">planned encryption</a>
           </motion.div>
         </motion.div>
       </section>
@@ -82,19 +82,18 @@ export default function App() {
       <section className="band band--paper" id="model">
         <Reveal className="band__head">
           <span className="numeral numeral--ink">02</span>
-          <h2 className="huge huge--ink">Zero-knowledge by construction.<br />Not by promise.</h2>
+          <h2 className="huge huge--ink">Planned client-side encryption.</h2>
         </Reveal>
         <div className="model">
           <Reveal className="model__copy">
             <p className="lead">
-              Wenvy encrypts every snapshot on your device before it ever touches the wire. Secrets are sealed in a
-              three-layer envelope, so a full database or object-store breach leaks nothing but ciphertext.
+              The roadmap puts encryption on your device. Today the CLI uploads the exact bytes you supply.
             </p>
             <dl className="defs">
-              <div><dt>Snapshot</dt><dd>Your canonical <code>.env</code>, sealed with a per-repo key using XChaCha20-Poly1305.</dd></div>
-              <div><dt>Repo key</dt><dd>Wrapped by the team key, rotated on revocation, never re-encrypting old blobs.</dd></div>
-              <div><dt>Team key</dt><dd>Wrapped for each member’s SSH key via X25519. Add a device, re-wrap a key, and that’s it.</dd></div>
-              <div><dt>Your SSH key</dt><dd>The root of trust. The private half never leaves your machine.</dd></div>
+              <div><dt>Snapshot</dt><dd>The client would seal environment values before upload.</dd></div>
+              <div><dt>Repo key</dt><dd>Protects snapshots for one repository.</dd></div>
+              <div><dt>Team key</dt><dd>Protects repository keys shared with a team.</dd></div>
+              <div><dt>Device key</dt><dd>Lets a verified device unlock a team key.</dd></div>
             </dl>
           </Reveal>
           <Reveal delay={0.1}><Envelope /></Reveal>
@@ -105,15 +104,13 @@ export default function App() {
       <section className="band band--ink" id="flow">
         <Reveal className="band__head">
           <span className="numeral">03</span>
-          <h2 className="huge">It feels exactly like Git.<br />Because it should.</h2>
+          <h2 className="huge">Push twice. Pull and compare.</h2>
         </Reveal>
         <div className="flow">
           <Reveal><Terminal /></Reveal>
           <Reveal className="flow__side" delay={0.1}>
             <p className="lead">
-              One canonical format. A signed commit DAG. Branches that map to real environments. Every push is
-              content-addressed by SHA-256, then finalized through Worker routes that enforce service-account scope,
-              blob integrity and branch policy before the head moves.
+              {demoSetup}
             </p>
             <ul className="verbs">
               {verbs.map(([cmd, desc]) => (
@@ -124,11 +121,7 @@ export default function App() {
         </div>
         <Reveal className="canon">
           <p className="canon__label">canonical snapshot · sorted, UTF-8, one trailing newline</p>
-          <pre className="canon__body">{`API_KEY=sk-abc123
-DATABASE_URL=postgres://localhost/mydb
-MULTILINE_CERT=b64:LS0tLS1CRUdJTi...`}
-            <span className="canon__hash">sha256 9f2c4e…a17b</span>
-          </pre>
+          <pre className="canon__body">{'A=one\nB=two\n'}</pre>
         </Reveal>
       </section>
 
@@ -136,7 +129,7 @@ MULTILINE_CERT=b64:LS0tLS1CRUdJTi...`}
       <section className="band band--paper" id="features">
         <Reveal className="band__head">
           <span className="numeral numeral--ink">04</span>
-          <h2 className="huge huge--ink">Everything a secret deserves.</h2>
+          <h2 className="huge huge--ink">Available in the CLI.</h2>
         </Reveal>
         <div className="feats">
           {features.map((f, i) => (
@@ -156,12 +149,11 @@ MULTILINE_CERT=b64:LS0tLS1CRUdJTi...`}
       <section className="band band--ink" id="govern">
         <Reveal className="band__head">
           <span className="numeral">05</span>
-          <h2 className="huge">Promotion you can actually trust.</h2>
+          <h2 className="huge">Planned branch policies.</h2>
         </Reveal>
         <Reveal as="div">
           <p className="govern__lede">
-            Authorization is evaluated in order: identity, membership, repo role, then branch policy. A write only
-            lands when every gate agrees.
+            These examples illustrate proposed rules for each environment.
           </p>
         </Reveal>
         <ol className="pipe">
@@ -175,16 +167,16 @@ MULTILINE_CERT=b64:LS0tLS1CRUdJTi...`}
       <section className="closer">
         <Koi className="koi koi--closer" />
         <h2 className="closer__line">Stop ignoring <span className="u">.env</span>.</h2>
-        <p className="closer__sub">Encrypt it. Sign it. Branch it. Rotate it.</p>
+        <p className="closer__sub">Explore the roadmap for encryption, signing and rotation.</p>
         <pre className="closer__install">git clone https://github.com/ACM-VIT/wenvy</pre>
-        <a className="btn btn--invert" href="https://github.com/ACM-VIT/wenvy" target="_blank" rel="noopener">
-          read the design docs <span aria-hidden="true">→</span>
+        <a className="btn btn--invert" href="https://github.com/ACM-VIT/wenvy/blob/main/docs/roadmap-and-milestones.md" target="_blank" rel="noopener">
+          read the roadmap <span aria-hidden="true">→</span>
         </a>
       </section>
 
       <footer className="foot">
         <span className="foot__mark"><Logo className="foot__logo" />wenvy</span>
-        <span className="foot__note">plaintext never leaves your device</span>
+        <span className="foot__note">use disposable data for the demo</span>
       </footer>
     </>
   )

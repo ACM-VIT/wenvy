@@ -1,3 +1,4 @@
+import { demoCommands, demoSetup } from "../../../../packages/terminal-client/src/demo";
 import {
   WENVY_CLI_PACKAGE,
   WENVY_CLI_VERSION,
@@ -30,15 +31,8 @@ export function Overview({ api, sync }: { readonly api: ApiStatusState; readonly
       <SyncPanel sync={sync} />
 
       <h2 className="sect">CLI commands</h2>
-      <table className="grid">
-        <tbody>
-          <tr><td className="b">install</td><td className="mono">npm install -g {WENVY_CLI_PACKAGE}</td><td className="mono dim">{WENVY_CLI_PACKAGE}@{WENVY_CLI_VERSION}</td></tr>
-          <tr><td className="b">init</td><td className="mono">wenvy init --branch {WENVY_DEFAULT_BRANCH}</td><td className="mono dim">creates .wenvy/config.json</td></tr>
-          <tr><td className="b">check</td><td className="mono">wenvy doctor</td><td className="mono dim">{api.status === "online" ? "API online" : "waiting"}</td></tr>
-          <tr><td className="b">push</td><td className="mono">wenvy push snapshot.enc</td><td className="mono dim">updates branch head</td></tr>
-          <tr><td className="b">pull</td><td className="mono">wenvy pull --output-file pulled.enc</td><td className="mono dim">same route as dashboard sync</td></tr>
-        </tbody>
-      </table>
+      <p>{demoSetup}</p>
+      <pre className="mono" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{demoCommands.join("\n")}</pre>
     </>
   )
 }

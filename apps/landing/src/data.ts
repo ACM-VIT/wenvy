@@ -27,21 +27,17 @@ export const problems = [
 ] as const
 
 export const verbs = [
-  ['wenvy push', 'seal locally, upload over Worker HTTPS'],
-  ['wenvy pull', 'fetch head, envelopes, blob ref'],
-  ['wenvy share', 'wrap keys for a teammate'],
-  ['wenvy rotate', 'roll a team or repo key'],
-  ['wenvy keys', 'add / list / revoke devices'],
-  ['wenvy bridge-login', 'terminal → browser session'],
+  ['wenvy init', 'save repo, branch and API defaults'],
+  ['wenvy doctor', 'check config, token presence and API health'],
+  ['wenvy snapshot', 'print canonical values and hash'],
+  ['wenvy push', 'upload a prepared file'],
+  ['wenvy pull', 'download the latest file'],
 ] as const
 
 export const features = [
-  { n: '01', title: 'End-to-end encryption', body: 'Encrypt and decrypt only on the client. The server enforces access but is cryptographically blind to your plaintext.', tag: 'zero-knowledge' },
-  { n: '02', title: 'CLI-first data plane', body: 'The MVP pushes and pulls through Cloudflare Worker HTTPS routes while SSH keys remain the user trust root.', tag: 'worker http' },
-  { n: '03', title: 'Branch-based access', body: 'dev, staging and production are first-class policy targets. Unmatched branches fall through to default-deny.', tag: 'exact › prefix › *' },
-  { n: '04', title: 'Team RBAC', body: 'Viewer, editor, admin, owner at org, team and repo scope. Share a repo with a second team without cloning a secret.', tag: '4 roles · multi-team' },
-  { n: '05', title: 'Rotation & recovery', body: 'Revoke a member and roll the team key as a checkpointed saga. A BIP39 recovery key brings you back without an admin.', tag: 'saga · bip39' },
-  { n: '06', title: 'Immutable audit', body: 'Every login, share, rotation and denied write is an append-only event, attributable to a user or service account.', tag: 'append-only' },
+  { n: '01', title: 'Local preview', body: 'Inspect sorted sample values and their SHA-256 digest before making a network request.', tag: 'local' },
+  { n: '02', title: 'Branch updates', body: 'Supply the last commit with --expected-head so a concurrent change stops your push.', tag: 'HTTPS' },
+  { n: '03', title: 'Verified download', body: 'Pull checks the downloaded bytes against the digest in the snapshot metadata before writing the file.', tag: 'SHA-256' },
 ] as const
 
 export const stages = [

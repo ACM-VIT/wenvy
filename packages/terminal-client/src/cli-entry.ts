@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { demoCommands, demoSetup } from "./demo.js";
 import { Command } from "commander";
 import type { PullRequest, PushCommitRequest, PushIntentRequest } from "@wenvy/contracts";
 import {
@@ -40,19 +41,7 @@ const program = new Command()
   .name("wenvy")
   .description("TypeScript terminal client for Wenvy encrypted environment state")
   .version(cliVersion)
-  .addHelpText(
-    "after",
-    `
-Examples:
-  $ wenvy init --repo repo_demo_01JY7X0WENVY
-  $ wenvy doctor
-  $ wenvy snapshot .env
-  $ wenvy push snapshot.enc
-  $ wenvy pull --output-file pulled.enc
-
-Run "wenvy demo" for a step-by-step demo script.
-`
-  );
+  .addHelpText("after", () => "\n" + formatDemoOutput());
 
 program
   .command("init")
@@ -99,7 +88,7 @@ program
   .command("demo")
   .description("Print a step-by-step Wenvy demo script")
   .action(async () => {
-    process.stdout.write(await formatDemoOutput());
+    process.stdout.write(formatDemoOutput());
   });
 
 program
@@ -115,7 +104,7 @@ program
     process.stdout.write("\n");
     process.stdout.write(`SHA-256: ${snapshot.sha256Hex}\n`);
     process.stdout.write("\nNext:\n");
-    process.stdout.write("  Encrypt this canonical payload with your team key, then run:\n");
+    process.stdout.write("  Push only separately encrypted bytes or disposable test data:\n");
     process.stdout.write("  wenvy push snapshot.enc\n");
   });
 
@@ -335,7 +324,7 @@ function formatBanner(): string {
     "",
     "  $ wenvy init --repo <repo-id>      Create .wenvy/config.json",
     "  $ wenvy doctor                     Check config, token, and API health",
-    "  $ wenvy snapshot .env              Canonicalize and hash a local env file",
+    "  $ wenvy snapshot demo.env          Print dummy values and their hash",
     "  $ wenvy push snapshot.enc          Push encrypted snapshot bytes",
     "  $ wenvy pull --output-file out.enc Pull encrypted snapshot bytes",
     "",
@@ -355,11 +344,11 @@ function formatInitOutput(config: WenvyProjectConfig, detected: DetectedGitProje
   const repoLine =
     config.repo === "repo_demo_replace_me"
       ? "  1. Edit .wenvy/config.json and replace repo_demo_replace_me"
-      : "  1. Add your demo token to .env";
+      : "  1. Set WENVY_TOKEN in your environment";
   const tokenLine =
     config.repo === "repo_demo_replace_me"
-      ? "  2. Add your demo token to .env: WENVY_TOKEN=<token>"
-      : "     WENVY_TOKEN=<token>";
+      ? "  2. Inject WENVY_TOKEN from your secret manager"
+      : "     Use a secret manager to avoid shell history.";
   const doctorLine = config.repo === "repo_demo_replace_me" ? "  3. Run: wenvy doctor" : "  2. Run: wenvy doctor";
   const demoLine = config.repo === "repo_demo_replace_me" ? "  4. Run: wenvy demo" : "  3. Run: wenvy demo";
 
@@ -480,36 +469,13 @@ function sanitizeRepoIdSegment(value: string): string {
   return sanitized || "repo";
 }
 
-async function formatDemoOutput(): Promise<string> {
-  const config = await readProjectConfig();
-  const repo = config?.repo && config.repo !== "repo_demo_replace_me" ? config.repo : "<repo-id>";
-  const branch = config?.branch ?? defaultBranch;
-  const remoteUrl = config?.remoteUrl ?? defaultRemoteUrl;
+function formatDemoOutput(): string {
+  const remoteUrl = defaultRemoteUrl;
   return [
-    "Wenvy demo path",
+    "Wenvy demo path (Bash, Node 22+)",
+    demoSetup,
     "",
-    "1. Install the CLI",
-    "   npm install -g wenvy",
-    "",
-    "2. Initialize project defaults",
-    `   wenvy init --repo ${repo} --branch ${branch}`,
-    "",
-    "3. Add your demo token to the project .env",
-    "   WENVY_TOKEN=<token>",
-    "",
-    "4. Verify local config and the live Worker",
-    "   wenvy doctor",
-    "",
-    "5. Show local env canonicalization",
-    "   printf 'B=two\\nA=one\\n' > demo.env",
-    "   wenvy snapshot demo.env",
-    "",
-    "6. Push encrypted snapshot bytes",
-    "   printf 'sealed-demo-bytes' > snapshot.enc",
-    "   wenvy push snapshot.enc",
-    "",
-    "7. Pull the latest encrypted snapshot",
-    "   wenvy pull --output-file pulled.enc",
+    ...demoCommands,
     "",
     "Live endpoints:",
     `   ${remoteUrl}/health`,
