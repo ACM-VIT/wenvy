@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { registerLocalCommands } from "./local-snapshot.js";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -314,6 +315,8 @@ program
       process.stdout.write(`${JSON.stringify(response, null, 2)}\n`);
     }
   );
+
+registerLocalCommands(program);
 
 try {
   if (process.argv.length <= 2) {
