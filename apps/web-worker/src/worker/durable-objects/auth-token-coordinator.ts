@@ -1,5 +1,7 @@
 import { consumeSingleUseToken, type SingleUseTokenState } from "@wenvy/domain";
 
+type PendingLogin = SingleUseTokenState & { email: string };
+
 export class AuthTokenCoordinator implements DurableObject {
   private readonly ctx: DurableObjectState;
 
@@ -19,9 +21,14 @@ export class AuthTokenCoordinator implements DurableObject {
     return Response.json({ error: "not-found" }, { status: 404 });
   }
 
+  async alarm(): Promise<void> {
+    await this.ctx.storage.deleteAll();
+  }
+
   private async register(request: Request): Promise<Response> {
-    const input = (await request.json()) as SingleUseTokenState;
-    await this.ctx.storage.put<SingleUseTokenState>("token", input);
+    const input = (await request.json()) as PendingLogin;
+    await this.ctx.storage.setAlarm(Date.parse(input.expiresAt));
+    await this.ctx.storage.put<PendingLogin>("token", input);
     return Response.json({ registered: true });
   }
 
@@ -30,25 +37,29 @@ export class AuthTokenCoordinator implements DurableObject {
       readonly browserFingerprintHash?: string;
       readonly ipAddress?: string;
     };
-    const token = await this.ctx.storage.get<SingleUseTokenState>("token");
-    if (!token) {
-      return Response.json({ status: "missing" }, { status: 404 });
-    }
+    return this.ctx.storage.transaction(async tx => {
+      const token = await tx.get<PendingLogin>("token");
+      if (!token) {
+        return Response.json({ status: "missing" }, { status: 404 });
+      }
 
-    const result = consumeSingleUseToken({
-      token,
-      now: new Date(),
-      ...(input.browserFingerprintHash ? { browserFingerprintHash: input.browserFingerprintHash } : {}),
-      ...(input.ipAddress ? { ipAddress: input.ipAddress } : {})
-    });
-
-    if (result.status === "consumed") {
-      await this.ctx.storage.put<SingleUseTokenState>("token", {
-        ...token,
-        usedAt: result.consumedAt
+      const result = consumeSingleUseToken({
+        token,
+        now: new Date(),
+        ...(input.browserFingerprintHash ? { browserFingerprintHash: input.browserFingerprintHash } : {}),
+        ...(input.ipAddress ? { ipAddress: input.ipAddress } : {})
       });
-    }
 
-    return Response.json(result, { status: result.status === "consumed" ? 200 : 409 });
+      if (result.status === "consumed") {
+        await tx.put<PendingLogin>("token", {
+          ...token,
+          usedAt: result.consumedAt
+        });
+      }
+
+      return result.status === "consumed"
+        ? Response.json({ ...result, email: token.email })
+        : Response.json(result, { status: 409 });
+    });
   }
 }

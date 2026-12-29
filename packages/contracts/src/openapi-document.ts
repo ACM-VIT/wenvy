@@ -200,13 +200,15 @@ export const openApiDocument = {
         },
         additionalProperties: false
       },
+      MagicLinkRequest: {
+        type: "object", required: ["email"], additionalProperties: false,
+        properties: { email: { type: "string", format: "email" } }
+      },
       ConsumeTokenRequest: {
         type: "object",
         required: ["token"],
         properties: {
-          token: { type: "string", minLength: 16 },
-          browserFingerprintHash: { type: "string", minLength: 16 },
-          ipAddress: { type: "string" }
+          token: { type: "string", pattern: "^[a-f0-9]{64}$" }
         },
         additionalProperties: false
       },
@@ -324,6 +326,15 @@ export const openApiDocument = {
           "200": jsonResponse("HealthResponse"),
           "500": jsonResponse("ErrorResponse")
         }
+      }
+    },
+    "/v1/auth/magic-link/request": {
+      post: {
+        operationId: "requestMagicLink",
+        summary: "Email a browser-bound sign-in link",
+        requestBody: jsonContent("MagicLinkRequest"),
+        responses: { "202": { description: "Sign-in email queued" }, "429": jsonResponse("ErrorResponse"),
+          "503": jsonResponse("ErrorResponse"), ...errorResponses }
       }
     },
     "/v1/auth/magic-link/consume": {
