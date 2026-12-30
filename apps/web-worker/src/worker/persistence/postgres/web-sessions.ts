@@ -32,6 +32,20 @@ export class PostgresSessions implements SessionStore {
     }
   }
 
+  pruneInactive() {
+    return this.transaction(async db => {
+      const result = await db.query(
+        `WITH inactive AS (
+           SELECT id FROM web_sessions
+           WHERE LEAST(expires_at, revoked_at) <= now() - interval '7 days'
+           ORDER BY LEAST(expires_at, revoked_at)
+           LIMIT 1000 FOR UPDATE SKIP LOCKED
+         )
+         DELETE FROM web_sessions USING inactive WHERE web_sessions.id = inactive.id`);
+      return result.rowCount ?? 0;
+    });
+  }
+
   issue(email: string, hash: string, agent: string, seconds: number) {
     return this.transaction(async db => {
       // Serialize simultaneous first sign-ins for the same address.

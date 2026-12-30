@@ -336,6 +336,10 @@ export const openApiDocument = {
     "/v1/auth/magic-link/cancel": {
       post: {
         operationId: "cancelMagicLink", summary: "Clear the pending browser login",
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: { type: "object", additionalProperties: false } } }
+        },
         responses: { "200": { description: "Cancelled" }, ...errorResponses }
       }
     },

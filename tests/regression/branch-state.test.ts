@@ -64,6 +64,7 @@ it("recovers a failed upload and a lost commit response, then catches a stale wr
       { env: { ...process.env, WENVY_PROJECT_DIR: root, WENVY_TOKEN: "token-sentinel" } });
     expect((await run("pull")).stdout).toContain("empty");
     await expect(run("push", file)).rejects.toThrow();
+    expect((await run("pull")).stdout).toContain("empty");
     await expect(run("push", file)).rejects.toThrow();
     await run("push", file);
     expect(intents[0]).toEqual(intents[1]);

@@ -33,3 +33,7 @@ pnpm test:browser
 ~~~
 
 Keep the port on the local upstream so Wrangler preserves the dashboard origin in response headers. The browser suite starts and stops its own loopback mailbox. It uses disposable Playwright profiles and can use an installed Chromium through CHROMIUM_EXECUTABLE.
+
+Apply `0005a-web-session-retention.sql` after `0005-web-sessions.sql`. The scheduled
+Worker removes up to 1,000 sessions per run once they have been expired or revoked
+for seven days.

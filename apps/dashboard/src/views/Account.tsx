@@ -20,12 +20,11 @@ async function request(path: string, body?: Record<string, string>) {
   return response.json();
 }
 
-export function Account({ onChange }: { onChange: () => void }) {
+export function Account({ onSession }: { onSession: (id: string | null, signedIn: boolean) => void }) {
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
-  const current = useRef<string | null>(null);
   const generation = useRef(0);
 
   const refresh = useCallback(async (action?: string, body?: Record<string, string>) => {
@@ -41,18 +40,16 @@ export function Account({ onChange }: { onChange: () => void }) {
       }
       const result: AccountInfo | null = await request("sessions");
       if (id !== generation.current) return;
-      if (current.current !== (result?.current ?? null) || action === "magic-link/consume") onChange();
-      current.current = result?.current ?? null;
+      onSession(result?.current ?? null, action === "magic-link/consume");
       setAccount(result);
       if (result || action) setWaiting(false);
     } catch (err) {
       if (id !== generation.current) return;
-      setAccount(null);
       setError(err instanceof Error ? err.message : "Unable to check your session.");
     } finally {
       if (id === generation.current) setBusy(false);
     }
-  }, [onChange]);
+  }, [onSession]);
 
   const started = useRef(false);
   useEffect(() => {
