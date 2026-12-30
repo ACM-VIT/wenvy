@@ -33,7 +33,7 @@ export function randomToken() {
   return Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, "0")).join("");
 }
 
-async function allow(c: WebContext, key: string, limit: number) {
+export async function allow(c: WebContext, key: string, limit: number) {
   const namespace = c.env.RATE_LIMIT_COORDINATOR;
   const bucket = await sha256Hex(key);
   const response = await namespace.get(namespace.idFromName(bucket)).fetch("https://rate-limit/consume", {

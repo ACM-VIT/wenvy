@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "@wenvy/domain";
+import { dispatchInvitationMail } from "../../apps/web-worker/src/worker/persistence/postgres/invitation-mail.js";
 import { createHonoApp } from "../../apps/web-worker/src/worker/hono-app.js";
 import { PostgresSessions } from "../../apps/web-worker/src/worker/persistence/postgres/web-sessions.js";
 import { PostgresRepoMetadataRepository } from "../../apps/web-worker/src/worker/persistence/postgres/repo-metadata-repository.js";
@@ -16,10 +17,26 @@ const sql = (...args: string[]) => execFileSync("psql", [url, "-XAtq", "-v", "ON
   { encoding: "utf8" }).trim();
 const app = createHonoApp();
 const mail = new Map<string, string>();
+const sendCounts = new Map<string, number>();
+let queueUnavailable = false;
 const env = {
   WENVY_DB: { connectionString: url },
   AUDIT_QUEUE: { send: async () => {} },
-  EMAIL_QUEUE: { send: async (msg: { email: string; token: string }) => mail.set(msg.email, msg.token) }
+  RATE_LIMIT_COORDINATOR: {
+    idFromName: (key: string) => key,
+    get: (key: string) => ({
+      fetch: async (_url: string, { body }: { body: string }) => {
+        const { limit } = JSON.parse(body);
+        const count = (sendCounts.get(key) ?? 0) + 1;
+        sendCounts.set(key, count);
+        return new Response(null, { status: count <= limit ? 200 : 429 });
+      }
+    })
+  },
+  EMAIL_QUEUE: { send: async (msg: { email: string; token: string }) => {
+    if (queueUnavailable) throw new Error("fixture: queue unavailable");
+    mail.set(msg.email, msg.token);
+  } }
 } as unknown as WorkerEnv;
 const email = (user: string) => user + "@example.test";
 const address = "https://api.wenvy.dev/v1/manage/";
@@ -55,10 +72,10 @@ describe.skipIf(!url)("management on migrated PostgreSQL", () => {
   beforeAll(async () => {
     for (const file of readdirSync("migrations/postgres").sort()) {
       if (file.startsWith("0007-")) {
-        sql("-c", `INSERT INTO commits VALUES ('commit_legacy_123456','repo_legacy_123456',now());
+        sql("-c", `INSERT INTO commits VALUES ('commit_legacy_123456','git_acm_wenvy',now());
           INSERT INTO blobs VALUES ('blob_legacy','r2','legacy-key',repeat('a',64),10,now());
           INSERT INTO snapshots VALUES ('commit_legacy_123456','blob_legacy',1,now());
-          INSERT INTO branches VALUES ('repo_legacy_123456','main','commit_legacy_123456',now(),now());`);
+          INSERT INTO branches VALUES ('git_acm_wenvy','main','commit_legacy_123456',now(),now());`);
       }
       if (file.endsWith(".sql")) sql("-f", "migrations/postgres/" + file);
     }
@@ -88,6 +105,68 @@ describe.skipIf(!url)("management on migrated PostgreSQL", () => {
     await call("other", "invitations/accept", { token: expired.token }, 409);
     expect(sql("-c", "SELECT count(*) FROM invites WHERE token_hash='" + token + "'")).toBe("0");
   });
+
+  it("prunes old inactive sessions without removing active or recently inactive sessions", async () => {
+    const sessions = new PostgresSessions(url);
+    for (const id of ["old-expired", "old-revoked", "recent-expired", "active"]) {
+      await sessions.issue("cleanup@example.test", id, "agent", 3600);
+    }
+    sql("-c", `UPDATE web_sessions SET expires_at=now()-interval '8 days' WHERE session_token_hash='old-expired';
+      UPDATE web_sessions SET revoked_at=now()-interval '8 days' WHERE session_token_hash='old-revoked';
+      UPDATE web_sessions SET expires_at=now()-interval '1 day' WHERE session_token_hash='recent-expired'`);
+    expect(await sessions.pruneInactive()).toBe(2);
+    expect(sql("-c", "SELECT session_token_hash FROM web_sessions WHERE email='cleanup@example.test' ORDER BY 1"))
+      .toBe("active\nrecent-expired");
+  });
+
+  it("queues mail only for committed invitations and retries when the queue is unavailable", async () => {
+    const scope = await create("mail-delivery");
+    const recipient = email("delayed");
+    const input = { ...scope, email: recipient, role: "viewer" };
+    sql("-c", "ALTER TABLE audit_events ADD CONSTRAINT test_rollback CHECK (action <> 'invitation.issue') NOT VALID");
+    try {
+      await call("owner", "invitations", input, 500);
+      expect(mail.has(recipient)).toBe(false);
+      expect(sql("-c", "SELECT count(*) FROM invites WHERE email='delayed@example.test'")).toBe("0");
+    } finally {
+      sql("-c", "ALTER TABLE audit_events DROP CONSTRAINT test_rollback");
+    }
+    queueUnavailable = true;
+    try {
+      const { id } = await call("owner", "invitations", input);
+      expect(mail.has(recipient)).toBe(false);
+      expect(sql("-c", "SELECT invitation_id FROM pending_invitation_mail")).toBe(id);
+    } finally {
+      queueUnavailable = false;
+    }
+    await dispatchInvitationMail(env);
+    const token = mail.get(recipient);
+    expect(token).toBeTruthy();
+    await dispatchInvitationMail(env);
+    expect(sql("-c", "SELECT count(*) FROM pending_invitation_mail")).toBe("0");
+    expect(sql("-c", "SELECT token_hash FROM invites WHERE email='delayed@example.test'")).toBe(await sha256Hex(token!));
+  });
+
+  it("limits invitations by recipient across organizations and by sender across recipients", async () => {
+    sendCounts.clear();
+    const first = await create("limit-first");
+    const second = await create("limit-second", "other");
+    const recipient = email("rate-target");
+    try {
+      for (let index = 0; index < 5; index++) {
+        await call("owner", "invitations", { ...first, email: recipient, role: "viewer" });
+      }
+      await call("other", "invitations", { ...second, email: recipient.toUpperCase(), role: "viewer" }, 429);
+      for (let index = 5; index < 30; index++) {
+        await call("owner", "invitations", { ...first, email: email("fixture-" + index), role: "viewer" });
+      }
+      await call("owner", "invitations", { ...first, email: email("over-limit"), role: "viewer" }, 429);
+      expect(sql("-c", "SELECT count(*) FROM invites WHERE email='rate-target@example.test'")).toBe("5");
+      expect(mail.has(email("over-limit"))).toBe(false);
+    } finally {
+      sendCounts.clear();
+    }
+  }, 15000);
 
   it("separates team and organization authority, rechecks grantors and audits changes", async () => {
     const scope = await create("roles");
@@ -186,7 +265,7 @@ describe.skipIf(!url)("management on migrated PostgreSQL", () => {
 
   it("keeps legacy history private until assigned and protects archived data on both write paths", async () => {
     const team = await create("legacy");
-    const repoId = "repo_legacy_123456";
+    const repoId = "git_acm_wenvy";
     const scope = { ...team, repoId };
     const list = "branches?" + new URLSearchParams(scope);
     const metadata = new PostgresRepoMetadataRepository(url);

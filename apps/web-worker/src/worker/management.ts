@@ -6,7 +6,7 @@ import {
   issueInvitation, memberScope, organizationScope, createRepository, renameRepository,
   teamScope, repositoryScope, createBranch
 } from "@wenvy/contracts";
-import { dashboardOnly, dashboardOrigin, randomToken, sessionHash, type WebContext } from "./magic-link.js";
+import { allow, dashboardOnly, dashboardOrigin, randomToken, sessionHash, type WebContext } from "./magic-link.js";
 import { currentWebSession, transaction } from "./persistence/postgres/web-sessions.js";
 import {
   AccessError, audit, listTeams, lockOrganization, members, redeemInvitation, requireRole,
@@ -15,6 +15,7 @@ import {
 import {
   listRepositories, provisionRepository, updateRepository, listBranches, provisionBranch
 } from "./persistence/postgres/repo-metadata-repository.js";
+import { dispatchInvitationMail } from "./persistence/postgres/invitation-mail.js";
 import type { WorkerEnv } from "./worker-env.js";
 
 async function manage(c: WebContext, action: string, target: AuditTarget,
@@ -109,21 +110,29 @@ export function registerManagement(app: Hono<{ Bindings: WorkerEnv }>) {
     const { organizationId, email, role } = input;
     const teamId = "teamId" in input ? input.teamId : undefined;
     const id = crypto.randomUUID();
-    return manage(c, "invitation.issue", { type: "invitation", id, organizationId, metadata: { teamId, role } },
+    const response = await manage(c, "invitation.issue", { type: "invitation", id, organizationId, metadata: { teamId, role } },
       async actor => {
         await lockOrganization(actor.db, organizationId);
         await requireRole(actor, input, role === "owner" ? "owner" : "admin");
+        if (!await allow(c, "invite:sender:" + actor.userId, 30) ||
+            !await allow(c, "invite:recipient:" + email, 5)) {
+          throw new AccessError(429, "invitation-rate-limited");
+        }
         const token = randomToken();
         const result = await actor.db.query(
           `INSERT INTO invites(id,organization_id,team_id,email,role,token_hash,expires_at,created_by)
            VALUES ($1,$2,$3,$4,$5,$6,now()+interval '7 days',$7) RETURNING expires_at`,
           [id, organizationId, teamId, email, role, await sha256Hex(token), actor.userId]);
         const expiresAt = result.rows[0].expires_at.toISOString();
-        await c.env.EMAIL_QUEUE.send({
-          kind: "invitation", deliveryId: id, email, origin: dashboardOrigin(c), token, expiresAt
-        });
+        await actor.db.query(
+          "INSERT INTO pending_invitation_mail(invitation_id,token,origin) VALUES ($1,$2,$3)",
+          [id, token, dashboardOrigin(c)]);
         return { id, expiresAt };
       });
+    if (response.ok) {
+      await dispatchInvitationMail(c.env, id).catch(() => console.warn("invitation.dispatch.failed", { invitationId: id }));
+    }
+    return response;
   });
 
   app.post("/v1/manage/invitations/cancel", async c => {

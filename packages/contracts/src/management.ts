@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { dataRoleSchema, opaqueIdSchema } from "./http-contracts.js";
+import { dataRoleSchema } from "./http-contracts.js";
 
 const uuid = z.string().uuid();
 export const organizationScope = z.strictObject({ organizationId: uuid });
@@ -18,7 +18,7 @@ export const changeRole = z.union([orgRole.extend({ userId: uuid }), teamRole.ex
 export const cancelInvitation = organizationScope.extend({ invitationId: uuid });
 
 export const teamScope = organizationScope.extend({ teamId: uuid });
-export const repositoryScope = teamScope.extend({ repoId: opaqueIdSchema });
+export const repositoryScope = teamScope.extend({ repoId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u) });
 export const createRepository = teamScope.extend({ name: createOrganization.shape.slug });
 export const renameRepository = repositoryScope.extend({ name: createOrganization.shape.slug });
 export const branchName = z.string().max(128)
