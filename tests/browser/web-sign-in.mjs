@@ -101,7 +101,7 @@ try {
     return response.json();
   }, { url: api + "/v1/manage/" + path, body });
   const org = await manage("organizations", { name: "Browser test", slug: crypto.randomUUID() });
-  if (process.env.WENVY_TEST_CLI_ORIGIN) await testCliDevice(first, manage, org.id, process.env.WENVY_TEST_CLI_ORIGIN);
+  if (process.env.WENVY_TEST_CLI_ORIGIN) await testCliDevice(first, manage, org, process.env.WENVY_TEST_CLI_ORIGIN, database);
   await manage("invitations", { organizationId: org.id, email: recipient, role: "member" });
   const deadline = Date.now() + 30000;
   let invitation;

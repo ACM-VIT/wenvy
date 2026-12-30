@@ -63,7 +63,8 @@ segments such as `feature/demo`. Create the branch you want to use, then run
 `wenvy init --repo <returned-id> --branch main` for a branch named `main`.
 Renames preserve the ID in local configs, tokens, branches, commits and blob metadata.
 Archival preserves reads, prevents further changes and reduces existing service tokens
-to pull-only for that repository. CLI sync still requires a scoped service token.
+to pull-only for that repository. For personal CLI access, use device sign-in. CI can use
+a scoped service token. See [CLI device sign-in](cli-devices.md).
 
 ### Assigning preexisting repositories
 

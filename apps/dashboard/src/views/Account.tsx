@@ -119,7 +119,7 @@ export function Account({ onSession }: { onSession: (id: string | null, signedIn
     <div className="account">
       <div className="vhead">
         <h1>{account ? "Account" : "Sign in to Wenvy"}</h1>
-        <p>{account?.email ?? "Use your email to manage browser sessions. CLI sync uses a separate service token."}</p>
+        <p>{account?.email ?? "Use your email to manage browser sessions and CLI devices. In your terminal, use wenvy login for personal access or a service token for CI."}</p>
       </div>
       {error && <p role="alert" className="sync__error">{error}</p>}
       {busy && <p role="status" className="sync__note">Checking your session…</p>}

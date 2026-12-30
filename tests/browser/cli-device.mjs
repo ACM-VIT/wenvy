@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export async function testCliDevice(page, manage, organizationId, remote) {
+export async function testCliDevice(page, manage, organization, remote, database) {
+  const { id: organizationId, userId } = organization;
   assert.equal(new URL(remote).hostname, "127.0.0.1");
   assert.equal(new URL(remote).protocol, "https:");
   const home = mkdtempSync(join(tmpdir(), "wenvy-cli-device-"));
@@ -53,12 +54,40 @@ export async function testCliDevice(page, manage, organizationId, remote) {
     const repo = await manage("repositories", { organizationId, teamId: team.id, name: "demo" });
     const sync = ["pull", "--repo", repo.id, "--branch", "main"];
     assert.equal(JSON.parse(cli(sync)).status, "empty");
+    const ciphertext = Buffer.from("disposable ciphertext fixture");
+    const inputFile = join(home, "fixture.enc");
+    const outputFile = join(home, "pulled.enc");
+    writeFileSync(inputFile, ciphertext, { mode: 0o600 });
+    const pushed = JSON.parse(cli(["push", inputFile, "--repo", repo.id, "--branch", "main", "--json"]));
+    assert.equal(pushed.status, "committed");
+    assert.equal(JSON.parse(cli([...sync, "--output-file", outputFile])).headCommit, pushed.commit);
+    assert.deepEqual(readFileSync(outputFile), ciphertext);
+
+    assert.match(repo.id, /^repo_[a-f0-9-]+$/u);
+    assert.match(userId, /^[a-f0-9-]+$/u);
+    assert.match(fingerprint, /^SHA256:[A-Za-z0-9+/]{43}$/u);
+    const auditQuery = `SELECT count(*) FROM audit_events AS event
+      JOIN user_ssh_keys AS device ON event.metadata->>'deviceId' = device.id::text
+      WHERE event.action = 'branch.push.committed' AND event.result = 'success'
+      AND event.actor_type = 'user' AND event.actor_user_id = '${userId}'
+      AND event.target_id = '${repo.id}:main' AND device.fingerprint = '${fingerprint}'
+      AND device.user_id = event.actor_user_id`;
+    const auditCount = () => execFileSync("psql", [database, "-XAt", "-v", "ON_ERROR_STOP=1", "-c", auditQuery], {
+      encoding: "utf8"
+    }).trim();
+    const auditDeadline = Date.now() + 30000;
+    let count = auditCount();
+    while (count === "0" && Date.now() < auditDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      count = auditCount();
+    }
+    assert.equal(count, "1", "Expected a push audit event with the signed-in user and device");
     cli(["logout"]);
     assert.deepEqual(readdirSync(folder), []);
     cli(["login", "--key", key]);
     cli(["keys", "revoke", fingerprint]);
     cli(["login", "--key", key], 1);
-    console.log("Passed HTTPS CLI pairing, fingerprint confirmation, login, list, pull, logout and revocation.");
+    console.log("Passed HTTPS CLI pairing, fingerprint confirmation, login, list, audited push, pull, logout and revocation.");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
