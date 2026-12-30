@@ -106,6 +106,21 @@ describe.skipIf(!url)("management on migrated PostgreSQL", () => {
     expect(sql("-c", "SELECT count(*) FROM invites WHERE token_hash='" + token + "'")).toBe("0");
   });
 
+  it("creates exactly one session for concurrent redemptions of the same login link", async () => {
+    const sessions = new PostgresSessions(url);
+    const tokenHash = await sha256Hex("redemption-fixture");
+    const login = { tokenHash, expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const emailAddress = "redemption@example.test";
+    const [first, second] = await Promise.all([
+      sessions.issue(emailAddress, "redemption-first", "agent", 3600, login),
+      sessions.issue(emailAddress, "redemption-second", "agent", 3600, login)
+    ]);
+    expect(Number(first) + Number(second)).toBe(1);
+    const issued = first ? "redemption-first" : "redemption-second";
+    expect(await sessions.revoke(issued, "current")).toBe("current");
+    expect(await sessions.issue(emailAddress, "redemption-replay", "agent", 3600, login)).toBe(false);
+  });
+
   it("prunes old inactive sessions without removing active or recently inactive sessions", async () => {
     const sessions = new PostgresSessions(url);
     for (const id of ["old-expired", "old-revoked", "recent-expired", "active"]) {
