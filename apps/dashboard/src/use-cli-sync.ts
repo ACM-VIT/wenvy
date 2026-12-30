@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { dashboardApiBaseUrl, pullBranchSnapshot, type BranchPullResponse } from "./api-client";
 import { WENVY_DEFAULT_BRANCH } from "./product";
 
@@ -57,7 +57,7 @@ export interface CliSyncController {
   readonly disconnect: () => void;
 }
 
-export function useCliSync(): CliSyncController {
+export function useCliSync(identity: number): CliSyncController {
   const initial = useMemo(readStoredSyncConfig, []);
   const apiBaseUrl = dashboardApiBaseUrl();
   const [token, setToken] = useState("");
@@ -70,8 +70,18 @@ export function useCliSync(): CliSyncController {
     hasToken: false
   });
 
+  const sequence = useRef(0);
+  useEffect(() => {
+    if (identity === 0) return;
+    sequence.current++;
+    setToken("");
+    setLastInput(null);
+    setState({ status: "disconnected", apiBaseUrl, repo: "", branch: WENVY_DEFAULT_BRANCH, hasToken: false });
+  }, [identity, apiBaseUrl]);
+
   const connect = useCallback(
     async (input: CliSyncInput) => {
+      const request = ++sequence.current;
       const normalized = normalizeSyncInput(input);
       setToken(normalized.token);
       setLastInput(normalized);
@@ -92,6 +102,7 @@ export function useCliSync(): CliSyncController {
           token: normalized.token,
           knownHead: normalized.knownHead?.trim() || null
         });
+        if (request !== sequence.current) return;
         setState({
           status: "synced",
           apiBaseUrl,
@@ -102,6 +113,7 @@ export function useCliSync(): CliSyncController {
           pull
         });
       } catch (error) {
+        if (request !== sequence.current) return;
         setState({
           status: "failed",
           apiBaseUrl,
@@ -124,6 +136,7 @@ export function useCliSync(): CliSyncController {
   }, [connect, lastInput, token]);
 
   const disconnect = useCallback(() => {
+    sequence.current++;
     setToken("");
     setLastInput(null);
     setState((current) => ({

@@ -1,3 +1,9 @@
+import * as credentials from "./service-credentials.js";
+import * as devices from "./devices.js";
+import { z } from "zod";
+import { consumeTokenRequestSchema } from "./http-contracts.js";
+import * as management from "./management.js";
+
 export interface OpenApiDocument {
   readonly openapi: "3.1.0";
   readonly info: {
@@ -41,6 +47,27 @@ const errorResponses = {
   "500": jsonResponse("ErrorResponse")
 } as const;
 
+function dashboardOperation(operationId: string, summary: string, body?: z.ZodType, query?: z.ZodObject): OpenApiOperation {
+  return {
+    operationId, summary, security: [{ webSession: [] }],
+    ...(query && { parameters: Object.entries(query.shape).map(([name, schema]) => ({
+      name, in: "query", required: !schema.isOptional(), schema: z.toJSONSchema(schema)
+    })) }),
+    ...(body && { requestBody: { required: true, content: {
+      "application/json": { schema: z.toJSONSchema(body, { io: "input" }) }
+    } } }),
+    responses: { "200": { description: summary }, ...errorResponses }
+  };
+}
+
+function cliOperation(operationId: string, summary: string, authenticated: boolean, body?: z.ZodType): OpenApiOperation {
+  return {
+    ...dashboardOperation(operationId, summary, body),
+    security: authenticated ? [{ bearerAuth: [] }] : [],
+    responses: { "200": { description: summary }, "429": jsonResponse("ErrorResponse"), ...errorResponses }
+  };
+}
+
 export const openApiDocument = {
   openapi: "3.1.0",
   info: {
@@ -49,6 +76,7 @@ export const openApiDocument = {
   },
   components: {
     securitySchemes: {
+      webSession: { type: "apiKey", in: "cookie", name: "__Host-wenvy-session" },
       bearerAuth: {
         type: "http",
         scheme: "bearer"
@@ -200,13 +228,19 @@ export const openApiDocument = {
         },
         additionalProperties: false
       },
+      RevokeSession: {
+        type: "object", required: ["target"], additionalProperties: false,
+        properties: { target: { oneOf: [{ enum: ["current", "all"] }, { type: "string", format: "uuid" }] } }
+      },
+      MagicLinkRequest: {
+        type: "object", required: ["email"], additionalProperties: false,
+        properties: { email: { type: "string", format: "email" } }
+      },
       ConsumeTokenRequest: {
         type: "object",
         required: ["token"],
         properties: {
-          token: { type: "string", minLength: 16 },
-          browserFingerprintHash: { type: "string", minLength: 16 },
-          ipAddress: { type: "string" }
+          token: { type: "string", pattern: "^[a-f0-9]{64}$" }
         },
         additionalProperties: false
       },
@@ -316,6 +350,88 @@ export const openApiDocument = {
         }
       }
     },
+    "/v1/cli/challenges": {
+      post: cliOperation("issueDeviceChallenge", "Issue a single-use device challenge", false, devices.deviceChallenge)
+    },
+    "/v1/cli/prove": {
+      post: cliOperation("proveDeviceKey", "Exchange an SSH signature for pairing or sign-in", false, devices.deviceProof)
+    },
+    "/v1/cli/devices": {
+      get: cliOperation("listCliDevices", "List active and revoked devices", true)
+    },
+    "/v1/cli/devices/revoke": {
+      post: cliOperation("revokeCliDevice", "Revoke a registered key and its sessions", true, devices.deviceFingerprint)
+    },
+    "/v1/cli/logout": {
+      post: cliOperation("endCliSession", "End the current CLI session", true)
+    },
+    "/v1/manage/devices": {
+      get: dashboardOperation("listDevices", "List the current user's devices"),
+      post: dashboardOperation("confirmDevice", "Confirm the verified key fingerprint", devices.confirmDevice)
+    },
+    "/v1/manage/devices/preview": {
+      post: dashboardOperation("previewDevice", "Check a pairing code and fingerprint", devices.deviceCode)
+    },
+    "/v1/manage/devices/revoke": {
+      post: dashboardOperation("revokeDevice", "Revoke a lost device", devices.deviceFingerprint)
+    },
+    "/v1/manage/organizations": {
+      get: dashboardOperation("listOrganizations", "List my organizations"),
+      post: dashboardOperation("createOrganization", "Create an organization as its owner", management.createOrganization)
+    },
+    "/v1/manage/service-accounts": {
+      get: dashboardOperation("listServiceAccounts", "List organization service accounts", undefined, management.organizationScope),
+      post: dashboardOperation("createServiceAccount", "Create an organization service account", credentials.createServiceAccount)
+    },
+    "/v1/manage/service-accounts/status": {
+      post: dashboardOperation("setServiceAccountStatus", "Suspend or resume an organization service account", credentials.setServiceAccountStatus)
+    },
+    "/v1/manage/service-tokens": {
+      get: dashboardOperation("listServiceTokens", "List service token metadata", undefined, credentials.serviceAccountScope),
+      post: dashboardOperation("issueServiceToken", "Issue a repository-scoped bearer credential", credentials.issueServiceToken)
+    },
+    "/v1/manage/service-tokens/revoke": {
+      post: dashboardOperation("revokeServiceToken", "Revoke a service token immediately", credentials.serviceTokenScope)
+    },
+    "/v1/manage/service-tokens/rotate": {
+      post: dashboardOperation("rotateServiceToken", "Issue a replacement with the same scope", credentials.rotateServiceToken)
+    },
+    "/v1/manage/teams": {
+      get: dashboardOperation("listTeams", "List accessible teams", undefined, management.organizationScope),
+      post: dashboardOperation("createTeam", "Create a team as its owner", management.createTeam)
+    },
+    "/v1/manage/members": {
+      get: dashboardOperation("listMembers", "List member IDs and scoped roles", undefined, management.memberScope)
+    },
+    "/v1/manage/members/role": {
+      post: dashboardOperation("changeRole", "Change an organization or team role", management.changeRole)
+    },
+    "/v1/manage/invitations": {
+      post: {
+        ...dashboardOperation("issueInvitation", "Email a scoped invitation code", management.issueInvitation),
+        responses: { "200": { description: "Invitation created" }, "429": jsonResponse("ErrorResponse"), ...errorResponses }
+      }
+    },
+    "/v1/manage/invitations/accept": {
+      post: dashboardOperation("acceptInvitation", "Redeem a code for the signed-in address", consumeTokenRequestSchema)
+    },
+    "/v1/manage/invitations/cancel": {
+      post: dashboardOperation("cancelInvitation", "Cancel a pending invitation", management.cancelInvitation)
+    },
+    "/v1/manage/repositories": {
+      get: dashboardOperation("listRepositories", "List team repositories", undefined, management.teamScope),
+      post: dashboardOperation("createRepository", "Create a team repository", management.createRepository)
+    },
+    "/v1/manage/repositories/rename": {
+      post: dashboardOperation("renameRepository", "Rename a repository", management.renameRepository)
+    },
+    "/v1/manage/repositories/archive": {
+      post: dashboardOperation("archiveRepository", "Archive a repository", management.repositoryScope)
+    },
+    "/v1/manage/branches": {
+      get: dashboardOperation("listBranches", "List repository branch heads", undefined, management.repositoryScope),
+      post: dashboardOperation("createBranch", "Create an empty branch", management.createBranch)
+    },
     "/health": {
       get: {
         operationId: "getHealth",
@@ -326,6 +442,38 @@ export const openApiDocument = {
         }
       }
     },
+    "/v1/auth/magic-link/cancel": {
+      post: {
+        operationId: "cancelMagicLink", summary: "Clear the pending browser login",
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: { type: "object", additionalProperties: false } } }
+        },
+        responses: { "200": { description: "Cancelled" }, ...errorResponses }
+      }
+    },
+    "/v1/auth/sessions": {
+      get: {
+        operationId: "listWebSessions", summary: "List the signed-in user's active devices", security: [{ webSession: [] }],
+        responses: { "200": { description: "Account email, current session ID and active sessions" }, ...errorResponses }
+      }
+    },
+    "/v1/auth/sessions/revoke": {
+      post: {
+        operationId: "revokeWebSessions", summary: "Revoke one session or sign out everywhere",
+        security: [{ webSession: [] }], requestBody: jsonContent("RevokeSession"),
+        responses: { "200": { description: "Sessions revoked" }, "404": jsonResponse("ErrorResponse"), ...errorResponses }
+      }
+    },
+    "/v1/auth/magic-link/request": {
+      post: {
+        operationId: "requestMagicLink",
+        summary: "Email a browser-bound sign-in link",
+        requestBody: jsonContent("MagicLinkRequest"),
+        responses: { "202": { description: "Sign-in email queued" }, "429": jsonResponse("ErrorResponse"),
+          "503": jsonResponse("ErrorResponse"), ...errorResponses }
+      }
+    },
     "/v1/auth/magic-link/consume": {
       post: {
         operationId: "consumeMagicLink",
@@ -333,6 +481,7 @@ export const openApiDocument = {
         requestBody: jsonContent("ConsumeTokenRequest"),
         responses: {
           "200": jsonResponse("ConsumeTokenResponse"),
+          "503": jsonResponse("ErrorResponse"),
           ...errorResponses
         }
       }

@@ -44,10 +44,10 @@ describe("Cloudflare configuration regression", () => {
     expect(packageJson.scripts?.deploy).not.toContain("deploy ../../wrangler.jsonc");
   });
 
-  it("declares a cron trigger for the scheduled Worker handler", async () => {
+  it("schedules maintenance and invitation delivery", async () => {
     const config = JSON.parse(await readFile("wrangler.jsonc", "utf8")) as WranglerConfig;
 
-    expect(config.triggers?.crons).toEqual(["0 */6 * * *"]);
+    expect(config.triggers?.crons).toEqual(["0 */6 * * *", "*/5 * * * *"]);
   });
 
   it("publishes the system Worker only on the api.wenvy.dev custom domain", async () => {

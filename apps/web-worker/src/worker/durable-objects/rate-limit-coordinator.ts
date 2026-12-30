@@ -26,22 +26,21 @@ export class RateLimitCoordinator implements DurableObject {
 
     const input = (await request.json()) as RateLimitInput;
     const bucketKey = `rate:${input.key}`;
-    const current = await this.ctx.storage.get<RateLimitBucket>(bucketKey);
     const windowStart = Math.floor(input.nowEpochSeconds / input.windowSeconds) * input.windowSeconds;
-    const next =
-      current && current.windowStart === windowStart
-        ? { windowStart, count: current.count + 1 }
-        : { windowStart, count: 1 };
-
-    await this.ctx.storage.put(bucketKey, next);
+    const count = await this.ctx.storage.transaction(async transaction => {
+      const current = await transaction.get<RateLimitBucket>(bucketKey);
+      const count = current?.windowStart === windowStart ? current.count + 1 : 1;
+      await transaction.put(bucketKey, { windowStart, count });
+      return count;
+    });
 
     return Response.json(
       {
-        allowed: next.count <= input.limit,
-        remaining: Math.max(input.limit - next.count, 0),
+        allowed: count <= input.limit,
+        remaining: Math.max(input.limit - count, 0),
         resetAtEpochSeconds: windowStart + input.windowSeconds
       },
-      { status: next.count <= input.limit ? 200 : 429 }
+      { status: count <= input.limit ? 200 : 429 }
     );
   }
 }
