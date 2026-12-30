@@ -363,6 +363,20 @@ export const openApiDocument = {
     "/v1/manage/invitations/cancel": {
       post: dashboardOperation("cancelInvitation", "Cancel a pending invitation", management.cancelInvitation)
     },
+    "/v1/manage/repositories": {
+      get: dashboardOperation("listRepositories", "List team repositories", undefined, management.teamScope),
+      post: dashboardOperation("createRepository", "Create a team repository", management.createRepository)
+    },
+    "/v1/manage/repositories/rename": {
+      post: dashboardOperation("renameRepository", "Rename a repository", management.renameRepository)
+    },
+    "/v1/manage/repositories/archive": {
+      post: dashboardOperation("archiveRepository", "Archive a repository", management.repositoryScope)
+    },
+    "/v1/manage/branches": {
+      get: dashboardOperation("listBranches", "List repository branch heads", undefined, management.repositoryScope),
+      post: dashboardOperation("createBranch", "Create an empty branch", management.createBranch)
+    },
     "/health": {
       get: {
         operationId: "getHealth",

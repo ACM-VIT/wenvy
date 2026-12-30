@@ -23,6 +23,8 @@ pnpm cloudflare:plan
 
 ## Demo Quickstart
 
+See [organization, invitation and repository setup](docs/management.md) to obtain a repository ID.
+
 ```bash
 npm install -g wenvy
 wenvy init --repo <repo-id> --branch main

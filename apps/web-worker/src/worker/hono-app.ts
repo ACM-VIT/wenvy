@@ -8,6 +8,7 @@ import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError } from "zod";
 import {
+  branchName,
   envelopeValidationRequestSchema,
   openApiDocument,
   pullRequestSchema,
@@ -445,6 +446,7 @@ async function requireServiceAccountAuthorization(
     throw jsonHttpException(401, "unauthorized", "bearer token is required");
   }
 
+  if (input.operation === "push") branchName.parse(input.branch);
   const repository = options.serviceAccountTokenRepository ?? createServiceAccountTokenRepository(context.env);
   const record = await repository.findByTokenHash({
     tokenHash: await sha256Hex(token),

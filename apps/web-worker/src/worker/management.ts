@@ -3,7 +3,8 @@ import type { z } from "zod";
 import { sha256Hex } from "@wenvy/domain";
 import {
   cancelInvitation, changeRole, consumeTokenRequestSchema, createOrganization, createTeam,
-  issueInvitation, memberScope, organizationScope
+  issueInvitation, memberScope, organizationScope, createRepository, renameRepository,
+  teamScope, repositoryScope, createBranch
 } from "@wenvy/contracts";
 import { dashboardOnly, dashboardOrigin, randomToken, sessionHash, type WebContext } from "./magic-link.js";
 import { currentWebSession, transaction } from "./persistence/postgres/web-sessions.js";
@@ -11,6 +12,9 @@ import {
   AccessError, audit, listTeams, lockOrganization, members, redeemInvitation, requireRole,
   setRole, type Actor, type AuditTarget
 } from "./persistence/postgres/access.js";
+import {
+  listRepositories, provisionRepository, updateRepository, listBranches, provisionBranch
+} from "./persistence/postgres/repo-metadata-repository.js";
 import type { WorkerEnv } from "./worker-env.js";
 
 async function manage(c: WebContext, action: string, target: AuditTarget,
@@ -142,5 +146,43 @@ export function registerManagement(app: Hono<{ Bindings: WorkerEnv }>) {
     const hash = await sha256Hex(token);
     const target = { type: "invitation", id: "unknown" };
     return manage(c, "invitation.accept", target, actor => redeemInvitation(actor, hash, target));
+  });
+
+  app.get("/v1/manage/repositories", c => {
+    const scope = teamScope.parse(c.req.query());
+    return manage(c, "repository.list", { type: "team", id: scope.teamId },
+      actor => listRepositories(actor, scope));
+  });
+
+  app.post("/v1/manage/repositories", async c => {
+    const scope = await body(c, createRepository);
+    const id = "repo_" + crypto.randomUUID();
+    const target = { type: "repository", id, organizationId: scope.organizationId,
+      metadata: { teamId: scope.teamId, name: scope.name } };
+    return manage(c, "repository.create", target, actor => provisionRepository(actor, scope, id, scope.name));
+  });
+
+  app.post("/v1/manage/repositories/rename", async c => {
+    const scope = await body(c, renameRepository);
+    const target = { type: "repository", id: scope.repoId, organizationId: scope.organizationId,
+      metadata: { name: scope.name } };
+    return manage(c, "repository.rename", target, actor => updateRepository(actor, scope, { name: scope.name }));
+  });
+
+  app.post("/v1/manage/repositories/archive", async c => {
+    const scope = await body(c, repositoryScope);
+    const target = { type: "repository", id: scope.repoId, organizationId: scope.organizationId };
+    return manage(c, "repository.archive", target, actor => updateRepository(actor, scope, "archive"));
+  });
+
+  app.get("/v1/manage/branches", c => {
+    const scope = repositoryScope.parse(c.req.query());
+    return manage(c, "branch.list", { type: "repository", id: scope.repoId }, actor => listBranches(actor, scope));
+  });
+
+  app.post("/v1/manage/branches", async c => {
+    const scope = await body(c, createBranch);
+    const target = { type: "repo-branch", id: scope.repoId + ":" + scope.name, organizationId: scope.organizationId };
+    return manage(c, "branch.create", target, actor => provisionBranch(actor, scope, scope.name));
   });
 }

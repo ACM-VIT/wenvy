@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "@wenvy/domain";
 import { createHonoApp } from "../../apps/web-worker/src/worker/hono-app.js";
 import { PostgresSessions } from "../../apps/web-worker/src/worker/persistence/postgres/web-sessions.js";
+import { PostgresRepoMetadataRepository } from "../../apps/web-worker/src/worker/persistence/postgres/repo-metadata-repository.js";
+import { PostgresServiceAccountTokenRepository } from "../../apps/web-worker/src/worker/persistence/postgres/service-account-token-repository.js";
 import type { WorkerEnv } from "../../apps/web-worker/src/worker/worker-env.js";
 
 const url = process.env.WENVY_TEST_CLUSTER!;
@@ -16,6 +18,7 @@ const app = createHonoApp();
 const mail = new Map<string, string>();
 const env = {
   WENVY_DB: { connectionString: url },
+  AUDIT_QUEUE: { send: async () => {} },
   EMAIL_QUEUE: { send: async (msg: { email: string; token: string }) => mail.set(msg.email, msg.token) }
 } as unknown as WorkerEnv;
 const email = (user: string) => user + "@example.test";
@@ -51,6 +54,12 @@ async function join(scope: object, user: string, role: string) {
 describe.skipIf(!url)("management on migrated PostgreSQL", () => {
   beforeAll(async () => {
     for (const file of readdirSync("migrations/postgres").sort()) {
+      if (file.startsWith("0007-")) {
+        sql("-c", `INSERT INTO commits VALUES ('commit_legacy_123456','repo_legacy_123456',now());
+          INSERT INTO blobs VALUES ('blob_legacy','r2','legacy-key',repeat('a',64),10,now());
+          INSERT INTO snapshots VALUES ('commit_legacy_123456','blob_legacy',1,now());
+          INSERT INTO branches VALUES ('repo_legacy_123456','main','commit_legacy_123456',now(),now());`);
+      }
       if (file.endsWith(".sql")) sql("-f", "migrations/postgres/" + file);
     }
     const sessions = new PostgresSessions(url);
@@ -116,5 +125,116 @@ describe.skipIf(!url)("management on migrated PostgreSQL", () => {
       { ...scope, userId, role: level === "team" ? "viewer" : "member" });
     const results = await Promise.all([demote("owner", owner.userId), demote("other", peer.userId)]);
     expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+  });
+
+  it("provisions a stable CLI ID, checks team scope and creates a visible empty branch", async () => {
+    const scope = await create("catalog");
+    const other = await create("elsewhere", "other");
+    await join(scope, "admin", "admin");
+    await join(scope, "viewer", "viewer");
+    const input = { ...scope, name: "backend" };
+    await call("viewer", "repositories", input, 403);
+    await call("admin", "repositories", { ...scope, name: "../bad" }, 400);
+    const { id } = await call("admin", "repositories", input);
+    await call("admin", "repositories", input, 409);
+    await call("other", "repositories", { ...other, name: "backend" });
+    const repo = { ...scope, repoId: id };
+    const list = "branches?" + new URLSearchParams(repo);
+    await call("other", list, undefined, 403);
+    await call("other", "branches", { ...other, repoId: id, name: "main" }, 403);
+    await call("viewer", "branches", { ...repo, name: "main" }, 403);
+    await call("admin", "branches", { ...repo, name: "dev/../main" }, 400);
+    const name = "feature/test";
+    await call("admin", "branches", { ...repo, name });
+    await call("admin", "branches", { ...repo, name }, 409);
+    expect((await call("viewer", list)).branches).toEqual([{ name, headCommit: null }]);
+    expect((await call("viewer", "repositories?" + new URLSearchParams(scope))).repositories)
+      .toEqual([{ id, name: "backend", archivedAt: null }]);
+    const dir = mkdtempSync("/tmp/wenvy-init-");
+    try {
+      execFileSync("pnpm", ["exec", "tsx", "packages/terminal-client/src/cli-entry.ts",
+        "init", "--repo", id, "--branch", name], { env: { ...process.env, WENVY_PROJECT_DIR: dir } });
+      expect(JSON.parse(readFileSync(dir + "/.wenvy/config.json", "utf8"))).toMatchObject({ repo: id, branch: name });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  it("keeps commits bound to their original repository across teams", async () => {
+    const metadata = new PostgresRepoMetadataRepository(url);
+    const commit = "commit_shared_123456";
+    const intent = { expectedHead: null, nextCommit: commit, idempotencyKey: "idempotency_shared" };
+    const snapshot = {
+      ...intent, commit, parentCommit: null, createdAt: new Date().toISOString(),
+      objectKey: "primary-key", ciphertextSha256: "a".repeat(64), ciphertextSize: 10, repoKeyVersion: 1
+    };
+    async function provision(user: string) {
+      const team = await create("history-" + user, user);
+      const { id } = await call(user, "repositories", { ...team, name: "primary" });
+      const ref = { repoId: id, branch: "main" };
+      expect((await metadata.createPushIntent(ref, intent)).status).toBe("accepted");
+      return ref;
+    }
+    const first = await provision("owner");
+    expect((await metadata.finalizePush(first, snapshot)).status).toBe("committed");
+    const second = await provision("other");
+    await expect(metadata.finalizePush(second, { ...snapshot, objectKey: "other-key" }))
+      .rejects.toThrow("commit-conflict");
+    expect((await metadata.pullBranch(first, {})).snapshot?.objectKey).toBe("primary-key");
+    expect((await metadata.pullBranch(second, {})).status).toBe("empty");
+  });
+
+  it("keeps legacy history private until assigned and protects archived data on both write paths", async () => {
+    const team = await create("legacy");
+    const repoId = "repo_legacy_123456";
+    const scope = { ...team, repoId };
+    const list = "branches?" + new URLSearchParams(scope);
+    const metadata = new PostgresRepoMetadataRepository(url);
+    const tokens = new PostgresServiceAccountTokenRepository(url);
+    const ref = { repoId, branch: "main" };
+    const tokenHash = await sha256Hex("fixture");
+    const lookup = () => tokens.findByTokenHash({ tokenHash, repoId });
+    sql("-c", `INSERT INTO service_accounts(id,name,status,created_at)
+      VALUES ('account','ci','active',now());
+      INSERT INTO service_account_tokens(id,service_account_id,token_hash,scope_type,scope_id,
+        allowed_branches,capabilities,created_at)
+      VALUES ('token','account','${tokenHash}','repo','${repoId}','["main"]','push_and_pull',now())`);
+    await call("owner", list, undefined, 403);
+    expect(await lookup()).toBeNull();
+    await expect(metadata.pullBranch(ref, {})).rejects.toThrow("unassigned-repository");
+
+    sql("-c", `INSERT INTO repos(id,organization_id,team_id,name)
+      VALUES ('${repoId}','${team.organizationId}','${team.teamId}','original')`);
+    expect(await lookup()).toBeNull();
+    sql("-c", `UPDATE service_accounts SET organization_id=gen_random_uuid()::text WHERE id='account'`);
+    expect(await lookup()).toBeNull();
+    sql("-c", `UPDATE service_accounts SET organization_id='${team.organizationId}' WHERE id='account'`);
+    expect((await lookup())?.policy.capabilities).toBe("push-and-pull");
+    const before = await metadata.pullBranch(ref, {});
+    expect(before).toMatchObject({ status: "snapshot", snapshot: { objectKey: "legacy-key" } });
+    const renamed = await call("owner", "repositories/rename", { ...scope, name: "renamed" });
+    expect(renamed.id).toBe(repoId);
+    expect(await metadata.pullBranch(ref, {})).toEqual(before);
+    const intent = { nextCommit: "commit_legacy_654321", idempotencyKey: "idempotency_123456", expectedHead: before.headCommit };
+    expect((await metadata.createPushIntent(ref, intent)).status).toBe("accepted");
+    await call("owner", "repositories/archive", scope);
+    expect((await lookup())?.policy.capabilities).toBe("pull-only");
+    await call("owner", "repositories/rename", { ...scope, name: "again" }, 409);
+    await call("owner", "branches", { ...scope, name: "main2" }, 409);
+    await expect(metadata.createPushIntent(ref, intent)).rejects.toThrow("repository-archived");
+    await expect(metadata.finalizePush(ref, {
+      ...intent, commit: intent.nextCommit, parentCommit: before.headCommit, createdAt: new Date().toISOString(),
+      objectKey: "new", ciphertextSha256: "b".repeat(64), ciphertextSize: 20, repoKeyVersion: 1
+    })).rejects.toThrow("repository-archived");
+    for (const path of ["repos/" + repoId + "/branches/main/push/intent",
+      "repos/" + repoId + "/branches/main/push/commit", "blobs/commit_legacy_654321"]) {
+      const response = await app.request("https://api.wenvy.dev/v1/" + path, {
+        method: path.startsWith("blobs/") ? "PUT" : "POST",
+        headers: { Authorization: "Bearer fixture", "x-wenvy-repo-id": repoId, "x-wenvy-branch": "main" }
+      }, env);
+      expect(response.status).toBe(403);
+    }
+    expect((await call("owner", list)).branches).toEqual([{ name: "main", headCommit: before.headCommit }]);
+    expect(await metadata.pullBranch(ref, {})).toEqual(before);
   });
 });

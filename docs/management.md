@@ -37,3 +37,68 @@ Run `pnpm test:postgres` as a non-root user with initdb, pg_ctl and psql on PATH
 The suite creates a temporary socket-only cluster, applies migrations, exercises the Worker,
 then stops and deletes the cluster. The [browser test](web-sign-in.md) also checks delivery
 and acceptance through a local mailbox.
+
+## Repositories and branches
+
+Use the same `/v1/manage/` prefix and session. Every request includes `organizationId` and
+`teamId`. Team viewers and above can list repositories and branches. Creating, renaming
+and archiving repositories and provisioning empty branches require admin or owner authority.
+
+| Method and path | Additional fields | Result |
+| --- | --- | --- |
+| GET repositories | none | repositories with id, name and archivedAt |
+| POST repositories | name | new repository with a stable id |
+| POST repositories/rename | repoId, name | repository with its original id |
+| POST repositories/archive | repoId | repository with an archive timestamp |
+| GET branches | repoId | branches with name and headCommit |
+| POST branches | repoId, name | empty branch with null headCommit |
+
+Repository names use lowercase letters and digits separated by single hyphens, up to 63
+characters. Names are unique within the organization and remain reserved after archival.
+Branch names are case-sensitive, up to 128 characters, and can include slash-separated
+segments such as `feature/demo`. Create the branch you want to use, then run
+`wenvy init --repo <returned-id> --branch main` for a branch named `main`.
+Renames preserve the ID in local configs, tokens, branches, commits and blob metadata.
+Archival preserves reads, prevents further changes and reduces existing service tokens
+to pull-only for that repository. CLI sync still requires a scoped service token.
+
+### Assigning preexisting repositories
+
+Migration `0007-repository-owners.sql` creates a catalog alongside existing history.
+Pause writes during rollout. Apply migrations in order, establish organizations and teams,
+and inventory unmapped IDs before enabling the updated sync endpoints.
+
+~~~sql
+SELECT repo_id FROM (
+  SELECT repo_id FROM commits
+  UNION SELECT repo_id FROM branches
+  UNION SELECT repo_id FROM repo_push_idempotency
+  UNION SELECT scope_id FROM service_account_tokens WHERE scope_type = 'repo'
+) AS legacy
+EXCEPT SELECT id FROM repos;
+~~~
+
+Confirm each ID and primary team with the maintainer. Leave disputed IDs out of `repos`.
+An unmapped ID has no web or sync access. Use psql variables for each verified assignment
+and confirm exactly one row was inserted. Use the original ID verbatim.
+
+~~~sql
+INSERT INTO repos (id, organization_id, team_id, name)
+SELECT :'legacy_id', organization_id, id, :'repo_name'
+FROM teams
+WHERE id = :'team_id' AND organization_id = :'org_id' AND deleted_at IS NULL;
+~~~
+
+Review all tokens on each service account before assigning it to an organization.
+The account's `organization_id` must equal the repository's organization UUID as text.
+Accounts with missing or mismatched ownership cannot authenticate for that repository.
+For a verified, unassigned account whose tokens all belong to the same organization, use
+
+~~~sql
+UPDATE service_accounts SET organization_id = :'org_id'
+WHERE id = :'account_id' AND organization_id IS NULL;
+~~~
+
+Do not infer ownership from names or bearer tokens. Split accounts spanning multiple
+organizations and reissue their credentials separately. Check branch heads and a read
+with an authorized token before resuming writes.
