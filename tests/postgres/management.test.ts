@@ -22,6 +22,10 @@ let queueUnavailable = false;
 const env = {
   WENVY_DB: { connectionString: url },
   AUDIT_QUEUE: { send: async () => {} },
+  REPO_BRANCH_COORDINATOR: {
+    idFromName: (name: string) => name,
+    get: () => ({ fetch: async () => Response.json({ passedAuthorization: true }) })
+  },
   RATE_LIMIT_COORDINATOR: {
     idFromName: (key: string) => key,
     get: (key: string) => ({
@@ -120,6 +124,72 @@ describe.skipIf(!url)("management on migrated PostgreSQL", () => {
     expect(await sessions.revoke(issued, "current")).toBe("current");
     expect(await sessions.issue(emailAddress, "redemption-replay", "agent", 3600, login)).toBe(false);
   });
+
+  it("manages scoped CI tokens with overlapping rotation and immediate revocation", async () => {
+    const team = await create("ci-owner");
+    const foreign = await create("ci-other", "other");
+    const repo = await call("owner", "repositories", { ...team, name: "ci" });
+    const otherRepo = await call("other", "repositories", { ...foreign, name: "ci" });
+    const { organizationId } = team;
+    await join(team, "viewer", "admin");
+    await call("viewer", "service-accounts", { organizationId, name: "Denied" }, 403);
+    const account = await call("owner", "service-accounts", { organizationId, name: "CI" });
+    const scope = { organizationId, accountId: account.id };
+    const query = new URLSearchParams(scope);
+    expect((await call("owner", "service-accounts?organizationId=" + organizationId)).accounts)
+      .toMatchObject([{ id: account.id, status: "active" }]);
+    await call("other", "service-tokens?" + new URLSearchParams({ ...scope, organizationId: foreign.organizationId }), undefined, 403);
+
+    const grant = {
+      ...scope, repoId: repo.id, branches: ["release/*"], capabilities: "pull-only", lifetimeSeconds: 3600
+    };
+    await call("owner", "service-tokens", { ...grant, branches: ["release*"] }, 400);
+    await call("owner", "service-tokens", { ...grant, repoId: otherRepo.id }, 403);
+    const first = await call("owner", "service-tokens", grant);
+    expect(first.credential).toMatch(/^wvs1_[a-f0-9]{64}$/u);
+    expect(sql("-c", "SELECT token_hash FROM service_account_tokens WHERE id='" + first.token.id + "'"))
+      .toBe(await sha256Hex(first.credential));
+    const access = async (credential: string, action: "pull" | "push/intent", branch = "release/v1", repoId = repo.id) => {
+      const path = "https://api.wenvy.dev/v1/repos/" + repoId + "/branches/" + encodeURIComponent(branch) + "/" + action;
+      return (await app.request(path, {
+        method: "POST", headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
+        body: JSON.stringify(action === "pull" ? {} : {
+          expectedHead: null, nextCommit: "commit_fixture_000001", idempotencyKey: "retry_fixture_000001"
+        })
+      }, env)).status;
+    };
+    expect(await access(first.credential, "pull")).toBe(200);
+    expect(await access(first.credential, "push/intent")).toBe(403);
+    expect(await access(first.credential, "pull", "main")).toBe(403);
+    expect(await access(first.credential, "pull", "release/v1", otherRepo.id)).toBe(401);
+
+    const next = await call("owner", "service-tokens/rotate", { ...scope, tokenId: first.token.id, lifetimeSeconds: 1800 });
+    expect(next.token).toMatchObject({ repoId: repo.id, branches: ["release/*"], capabilities: "pull-only" });
+    expect(await access(first.credential, "pull")).toBe(200);
+    expect(await access(next.credential, "pull")).toBe(200);
+    await call("owner", "service-tokens/revoke", { ...scope, tokenId: first.token.id });
+    expect(await access(first.credential, "pull")).toBe(403);
+    expect(await access(next.credential, "pull")).toBe(200);
+
+    const writer = await call("owner", "service-tokens", { ...grant, capabilities: "push-and-pull" });
+    expect(await access(writer.credential, "push/intent")).toBe(200);
+    await call("owner", "service-accounts/status", { ...scope, status: "suspended" });
+    expect(await access(writer.credential, "pull")).toBe(403);
+    expect(await access(next.credential, "pull")).toBe(403);
+    await call("owner", "service-tokens", grant, 409);
+    await call("owner", "service-accounts/status", { ...scope, status: "active" });
+    expect(await access(writer.credential, "pull")).toBe(200);
+    expect(await access(first.credential, "pull")).toBe(403);
+    sql("-c", "UPDATE service_account_tokens SET expires_at=now() WHERE id='" + writer.token.id + "'");
+    expect(await access(writer.credential, "pull")).toBe(403);
+    expect((await app.request(address + "service-tokens?" + query, {
+      headers: { Origin: origin, Authorization: "Bearer " + next.credential }
+    }, env)).status).toBe(401);
+    const inventory = JSON.stringify(await call("owner", "service-tokens?" + query));
+    expect(inventory).not.toMatch(/wvs1_|credential|token_hash|tokenHash/u);
+    const audit = sql("-c", "SELECT action FROM audit_events WHERE target_id='" + next.token.id + "'");
+    expect(audit).toBe("service-token.rotate");
+  }, 20000);
 
   it("prunes old inactive sessions without removing active or recently inactive sessions", async () => {
     const sessions = new PostgresSessions(url);

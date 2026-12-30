@@ -1,3 +1,4 @@
+import * as credentials from "./service-credentials.js";
 import * as devices from "./devices.js";
 import { z } from "zod";
 import { consumeTokenRequestSchema } from "./http-contracts.js";
@@ -377,6 +378,23 @@ export const openApiDocument = {
     "/v1/manage/organizations": {
       get: dashboardOperation("listOrganizations", "List my organizations"),
       post: dashboardOperation("createOrganization", "Create an organization as its owner", management.createOrganization)
+    },
+    "/v1/manage/service-accounts": {
+      get: dashboardOperation("listServiceAccounts", "List organization service accounts", undefined, management.organizationScope),
+      post: dashboardOperation("createServiceAccount", "Create an organization service account", credentials.createServiceAccount)
+    },
+    "/v1/manage/service-accounts/status": {
+      post: dashboardOperation("setServiceAccountStatus", "Suspend or resume an organization service account", credentials.setServiceAccountStatus)
+    },
+    "/v1/manage/service-tokens": {
+      get: dashboardOperation("listServiceTokens", "List service token metadata", undefined, credentials.serviceAccountScope),
+      post: dashboardOperation("issueServiceToken", "Issue a repository-scoped bearer credential", credentials.issueServiceToken)
+    },
+    "/v1/manage/service-tokens/revoke": {
+      post: dashboardOperation("revokeServiceToken", "Revoke a service token immediately", credentials.serviceTokenScope)
+    },
+    "/v1/manage/service-tokens/rotate": {
+      post: dashboardOperation("rotateServiceToken", "Issue a replacement with the same scope", credentials.rotateServiceToken)
     },
     "/v1/manage/teams": {
       get: dashboardOperation("listTeams", "List accessible teams", undefined, management.organizationScope),
