@@ -3,6 +3,7 @@ import { createHonoApp } from "../../apps/web-worker/src/worker/hono-app.js";
 import { AuthTokenCoordinator } from "../../apps/web-worker/src/worker/durable-objects/auth-token-coordinator.js";
 import { RateLimitCoordinator } from "../../apps/web-worker/src/worker/durable-objects/rate-limit-coordinator.js";
 import { sendLoginMail } from "../../apps/web-worker/src/worker/queue-consumers/login-mail.js";
+import type { SessionStore } from "../../apps/web-worker/src/worker/persistence/postgres/web-sessions.js";
 import type { WorkerEnv } from "../../apps/web-worker/src/worker/worker-env.js";
 
 function namespace(Coordinator: typeof AuthTokenCoordinator | typeof RateLimitCoordinator) {
@@ -30,9 +31,15 @@ function namespace(Coordinator: typeof AuthTokenCoordinator | typeof RateLimitCo
   };
 }
 
-function loginHarness() {
+function loginHarness(issue?: SessionStore["issue"]) {
+  const redeemed = new Set<string>();
+  const issueOnce: SessionStore["issue"] = async (_email, _hash, _agent, _seconds, login) => {
+    if (!login || redeemed.has(login.tokenHash)) return false;
+    redeemed.add(login.tokenHash);
+    return true;
+  };
   const app = createHonoApp({ sessions: {
-    issue: async () => true, list: async () => null, revoke: async () => "unauthorized"
+    issue: issue ?? issueOnce, list: async () => null, revoke: async () => "unauthorized"
   } });
   const send = vi.fn(async (_msg: unknown) => {});
   const env = {
@@ -84,6 +91,21 @@ it("binds a queued link to the initiating cookie and redeems it once under conte
   for (const response of results) expect(await response.text()).not.toContain("example.test");
 });
 
+it("lets the same browser retry after session issuance fails", async () => {
+  const issue = vi.fn<SessionStore["issue"]>().mockRejectedValueOnce(new Error("Database unavailable"))
+    .mockResolvedValueOnce(true);
+  const { post, request, send } = loginHarness(issue);
+  const first = await request();
+  const { token, expiresAt } = send.mock.calls[0]![0] as { token: string; expiresAt: string };
+  const browser = first.headers.get("set-cookie")!.split(";")[0];
+  const failed = await post("consume", { token }, browser);
+  expect(failed.status).toBe(503);
+  expect(failed.headers.get("set-cookie")).toBeNull();
+  expect((await post("consume", { token }, browser)).status).toBe(200);
+  expect(issue.mock.calls[0]?.[4]).toMatchObject({ tokenHash: expect.stringMatching(/^[a-f0-9]{64}$/u), expiresAt });
+  expect(issue.mock.calls[1]?.[4]).toEqual(issue.mock.calls[0]?.[4]);
+});
+
 it("expires links and throttles requests independently of account existence", async () => {
   vi.useFakeTimers();
   const { post, request, send } = loginHarness();
@@ -98,10 +120,10 @@ it("expires links and throttles requests independently of account existence", as
 it("keeps the provider idempotency key on retry and reports only safe terminal metadata", async () => {
   const { env, send, request } = loginHarness();
   await request();
-  const deliveries = new Set();
+  const deliveries: string[] = [];
   const sink = vi.fn(async (_url, opts) => {
-    deliveries.add(opts.headers.get("Idempotency-Key"));
-    if (deliveries.size === 1 && sink.mock.calls.length === 1) throw Error("timeout");
+    deliveries.push(opts.headers.get("Idempotency-Key"));
+    if (deliveries.length === 1) throw Error("timeout");
     return new Response(null, { status: 200 });
   });
   vi.stubGlobal("fetch", sink);
@@ -110,7 +132,8 @@ it("keeps the provider idempotency key on retry and reports only safe terminal m
   await deliver();
   expect(msg.retry).toHaveBeenCalledOnce();
   await deliver();
-  expect(deliveries.size).toBe(1);
+  const { deliveryId } = msg.body as { deliveryId: string };
+  expect(deliveries).toEqual([deliveryId, deliveryId]);
   expect(msg.ack).toHaveBeenCalledOnce();
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   sink.mockResolvedValueOnce(new Response("sensitive data", { status: 400 }));

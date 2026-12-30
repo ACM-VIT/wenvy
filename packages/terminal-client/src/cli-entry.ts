@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Command } from "commander";
-import type { PullRequest, PushCommitRequest, PushIntentRequest } from "@wenvy/contracts";
+import { opaqueIdSchema, type PullRequest, type PushCommitRequest, type PushIntentRequest } from "@wenvy/contracts";
 import {
   assertDataRole,
   canonicalizeEnvSnapshot,
@@ -262,6 +262,11 @@ program
         readonly json?: boolean;
       }
     ) => {
+      for (const [flag, value] of [["--commit-id", options.commitId], ["--idempotency-key", options.idempotencyKey]]) {
+        if (value !== undefined && !opaqueIdSchema.safeParse(value).success) {
+          throw new Error(flag + " must contain 16 to 128 letters, digits, underscores or hyphens.");
+        }
+      }
       const connection = await resolveConnectionOptions(options);
       const cache = branchState(configDirectoryPath(), connection);
       const state = await cache.read();

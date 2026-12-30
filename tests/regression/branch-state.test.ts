@@ -14,6 +14,11 @@ it("isolates caches and ignores interrupted writes and pruned state", async () =
   await cache.save({ head: "commit_0000000000001" });
   const directory = join(dir, "cache", "branches");
   await writeFile(join(directory, "partial.tmp"), "{");
+  await cache.save({
+    head: "commit_0000000000001",
+    pending: { fingerprint: "a".repeat(64), commitId: "short", idempotencyKey: "retry_0000000000001" }
+  });
+  expect(await cache.read()).toEqual({ head: "commit_0000000000001" });
   expect((await cache.read()).head).toBe("commit_0000000000001");
   for (const change of [{ branch: "main" }, { repo: "two" }, { remoteUrl: "https://other.test" }]) {
     expect((await branchState(dir, { ...scope, ...change }).read()).head).toBeNull();
@@ -62,6 +67,9 @@ it("recovers a failed upload and a lost commit response, then catches a stale wr
       ["--import", "tsx", "packages/terminal-client/src/cli-entry.ts", ...args,
         "--remote-url", "http://127.0.0.1:" + address.port, "--repo", "example", "--branch", "main"],
       { env: { ...process.env, WENVY_PROJECT_DIR: root, WENVY_TOKEN: "token-sentinel" } });
+    await expect(run("push", file, "--commit-id", "short")).rejects.toThrow(/--commit-id must contain/);
+    await expect(run("push", file, "--idempotency-key", "short")).rejects.toThrow(/--idempotency-key must contain/);
+    expect(intents).toHaveLength(0);
     expect((await run("pull")).stdout).toContain("empty");
     await expect(run("push", file)).rejects.toThrow();
     expect((await run("pull")).stdout).toContain("empty");
@@ -81,4 +89,4 @@ it("recovers a failed upload and a lost commit response, then catches a stale wr
   } finally {
     server.close();
   }
-}, 30000);
+}, 45000);
