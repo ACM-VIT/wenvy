@@ -1,3 +1,7 @@
+import { z } from "zod";
+import { consumeTokenRequestSchema } from "./http-contracts.js";
+import * as management from "./management.js";
+
 export interface OpenApiDocument {
   readonly openapi: "3.1.0";
   readonly info: {
@@ -40,6 +44,19 @@ const errorResponses = {
   "409": jsonResponse("ErrorResponse"),
   "500": jsonResponse("ErrorResponse")
 } as const;
+
+function dashboardOperation(operationId: string, summary: string, body?: z.ZodType, query?: z.ZodObject): OpenApiOperation {
+  return {
+    operationId, summary, security: [{ webSession: [] }],
+    ...(query && { parameters: Object.entries(query.shape).map(([name, schema]) => ({
+      name, in: "query", required: !schema.isOptional(), schema: z.toJSONSchema(schema)
+    })) }),
+    ...(body && { requestBody: { required: true, content: {
+      "application/json": { schema: z.toJSONSchema(body, { io: "input" }) }
+    } } }),
+    responses: { "200": { description: summary }, ...errorResponses }
+  };
+}
 
 export const openApiDocument = {
   openapi: "3.1.0",
@@ -322,6 +339,29 @@ export const openApiDocument = {
           "500": jsonResponse("ErrorResponse")
         }
       }
+    },
+    "/v1/manage/organizations": {
+      get: dashboardOperation("listOrganizations", "List my organizations"),
+      post: dashboardOperation("createOrganization", "Create an organization as its owner", management.createOrganization)
+    },
+    "/v1/manage/teams": {
+      get: dashboardOperation("listTeams", "List accessible teams", undefined, management.organizationScope),
+      post: dashboardOperation("createTeam", "Create a team as its owner", management.createTeam)
+    },
+    "/v1/manage/members": {
+      get: dashboardOperation("listMembers", "List member IDs and scoped roles", undefined, management.memberScope)
+    },
+    "/v1/manage/members/role": {
+      post: dashboardOperation("changeRole", "Change an organization or team role", management.changeRole)
+    },
+    "/v1/manage/invitations": {
+      post: dashboardOperation("issueInvitation", "Email a scoped invitation code", management.issueInvitation)
+    },
+    "/v1/manage/invitations/accept": {
+      post: dashboardOperation("acceptInvitation", "Redeem a code for the signed-in address", consumeTokenRequestSchema)
+    },
+    "/v1/manage/invitations/cancel": {
+      post: dashboardOperation("cancelInvitation", "Cancel a pending invitation", management.cancelInvitation)
     },
     "/health": {
       get: {

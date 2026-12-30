@@ -38,18 +38,18 @@ try {
     await button(page, "Send sign-in link").click();
     await button(page, "Cancel").waitFor();
   };
-  const readMail = async () => {
+  const readMail = async (recipient = email) => {
     const response = await fetch("http://127.0.0.1:8025/emails", { headers: { "x-test-mailbox": "local" } });
-    return (await response.json()).filter(m => m.to[0] === email);
+    return (await response.json()).filter(m => m.to[0] === recipient);
   };
-  const login = async page => {
-    const before = (await readMail()).length;
-    await request(page);
+  const login = async (page, recipient = email) => {
+    const before = (await readMail(recipient)).length;
+    await request(page, recipient);
     const deadline = Date.now() + 30000;
     let messages;
     do {
       await new Promise(resolve => setTimeout(resolve, 250));
-      messages = await readMail();
+      messages = await readMail(recipient);
     } while (messages.length === before && Date.now() < deadline);
     assert.ok(messages.length > before, "No sign-in email delivered");
     const link = messages.at(-1).text.split("\n").at(-1);
@@ -57,7 +57,7 @@ try {
     await page.goto(link);
     await page.getByText("This browser", { exact: true }).waitFor();
     assert.ok(!page.url().includes("login="));
-    assert.equal((await list(page)).body.email, email);
+    assert.equal((await list(page)).body.email, recipient);
   };
 
   const first = await device();
@@ -71,6 +71,29 @@ try {
   await first.reload();
   await first.getByRole("link", { name: "account" }).click();
   await button(first, "Sign out").waitFor();
+
+  const recipient = "invite-" + email;
+  const invited = await device();
+  await login(invited, recipient);
+  const manage = (path, body) => first.evaluate(async ({ url, body }) => {
+    const response = await fetch(url, { method: "POST", credentials: "include",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!response.ok) throw new Error("Management request failed " + response.status);
+    return response.json();
+  }, { url: api + "/v1/manage/" + path, body });
+  const org = await manage("organizations", { name: "Browser test", slug: crypto.randomUUID() });
+  await manage("invitations", { organizationId: org.id, email: recipient, role: "member" });
+  const deadline = Date.now() + 30000;
+  let invitation;
+  while (!invitation && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    invitation = (await readMail(recipient)).find(m => m.subject === "Your Wenvy invitation");
+  }
+  assert.ok(invitation, "No invitation delivered");
+  await invited.getByLabel("Invitation code").fill(invitation.text.split("\n").at(-1));
+  await button(invited, "Accept invitation").click();
+  await invited.getByText("Invitation accepted.").waitFor();
+  await invited.context().close();
 
   const second = await device();
   await login(second);
@@ -93,7 +116,7 @@ try {
   await first.reload();
   await first.getByRole("link", { name: "account" }).click();
   await button(first, "Send sign-in link").waitFor();
-  console.log("Passed sign-in, cancellation, reload, device revocation, global logout and expiry.");
+  console.log("Passed sign-in, invitation delivery and acceptance, cancellation, reload, device revocation, global logout and expiry.");
 } finally {
   await browser.close();
   mailbox.close();

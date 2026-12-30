@@ -20,6 +20,39 @@ async function request(path: string, body?: Record<string, string>) {
   return response.json();
 }
 
+function AcceptInvitation() {
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState("");
+  async function accept(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const token = String(new FormData(form).get("token")).trim();
+    setPending(true);
+    try {
+      const response = await fetch(dashboardApiBaseUrl() + "/v1/manage/invitations/accept", {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token })
+      });
+      if (response.ok) form.reset();
+      setMessage(response.ok ? "Invitation accepted." : "Check the code, its expiry and your signed-in email.");
+    } catch {
+      setMessage("Could not reach Wenvy. Please try again.");
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <form onSubmit={accept} className="sync email-form">
+      <label className="field">
+        <span>Invitation code</span>
+        <input type="password" autoComplete="off" name="token" required disabled={pending} />
+      </label>
+      <button className="sync__button" disabled={pending}>Accept invitation</button>
+      {message && <p role="status">{message}</p>}
+    </form>
+  );
+}
+
 export function Account({ onChange }: { onChange: () => void }) {
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [waiting, setWaiting] = useState(false);
@@ -92,6 +125,7 @@ export function Account({ onChange }: { onChange: () => void }) {
       </div>
       {error && <p role="alert" className="sync__error">{error}</p>}
       {busy && <p role="status" className="sync__note">Checking your session…</p>}
+      {account && <AcceptInvitation key={account.current} />}
       {account ? (
         <section className="sync">
           <div className="sync__head">

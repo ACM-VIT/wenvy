@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { WorkerEnv } from "../worker-env.js";
 
 const messageSchema = z.object({
+  kind: z.literal("invitation").optional(),
   deliveryId: z.string().uuid(),
   email: z.string().email(),
   token: z.string().regex(/^[a-f0-9]{64}$/u),
@@ -21,8 +22,12 @@ async function deliver(env: WorkerEnv, message: z.infer<typeof messageSchema>): 
     method: "POST", headers, redirect: "manual", signal: AbortSignal.timeout(10000),
     body: JSON.stringify({
       from: local ? "test@example.test" : env.LOGIN_FROM,
-      to: [message.email], subject: "Sign in to Wenvy",
-      text: "Open this link in the browser where you requested it within ten minutes.\n\n" +
+      to: [message.email],
+      subject: message.kind === "invitation" ? "Your Wenvy invitation" : "Sign in to Wenvy",
+      text: message.kind === "invitation"
+        ? "Sign in with this address at " + message.origin +
+          " and enter this invitation code under Account before " + message.expiresAt + ".\n\n" + message.token
+        : "Open this link in the browser where you requested it within ten minutes.\n\n" +
         message.origin + "/#login=" + message.token
     })
   });

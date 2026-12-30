@@ -1,4 +1,4 @@
-import type { Context, Hono } from "hono";
+import type { Context, Hono, MiddlewareHandler } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import { sha256Hex } from "@wenvy/domain";
@@ -45,21 +45,23 @@ async function allow(c: WebContext, key: string, limit: number) {
 
 const sessionSeconds = 60 * 60 * 24 * 7;
 
-async function sessionHash(c: WebContext) {
+export async function sessionHash(c: WebContext) {
   const token = getCookie(c, cookieName(c, "session"));
   return token ? sha256Hex(token) : null;
 }
 
+export const dashboardOnly: MiddlewareHandler<{ Bindings: WorkerEnv }> = async (c, next) => {
+  c.header("Cache-Control", "no-store");
+  if (c.req.header("Origin") !== dashboardOrigin(c)) return c.json({ error: "untrusted-origin" }, 403);
+  if (c.req.method === "POST" && c.req.header("Content-Type")?.split(";")[0] !== "application/json") {
+    return c.json({ error: "expected-json" }, 400);
+  }
+  return next();
+};
+
 export function registerMagicLinks(app: Hono<{ Bindings: WorkerEnv }>, store?: SessionStore) {
   const sessions = (c: WebContext) => store ?? new PostgresSessions(c.env.WENVY_DB.connectionString);
-  app.use("/v1/auth/*", async (c, next) => {
-    c.header("Cache-Control", "no-store");
-    if (c.req.header("Origin") !== dashboardOrigin(c)) return c.json({ error: "untrusted-origin" }, 403);
-    if (c.req.method === "POST" && c.req.header("Content-Type")?.split(";")[0] !== "application/json") {
-      return c.json({ error: "expected-json" }, 400);
-    }
-    return next();
-  });
+  app.use("/v1/auth/*", dashboardOnly);
 
   app.post("/v1/auth/magic-link/request", async c => {
     const { email } = requestSchema.parse(await c.req.json().catch(() => null));

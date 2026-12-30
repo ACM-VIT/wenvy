@@ -1,3 +1,4 @@
+import { registerManagement } from "./management.js";
 import type { SessionStore } from "./persistence/postgres/web-sessions.js";
 import { registerMagicLinks } from "./magic-link.js";
 import { Hono } from "hono";
@@ -94,6 +95,7 @@ export function createHonoApp(options: HonoAppOptions = {}): Hono<AppBindings> {
   app.get("/openapi.json", (context) => context.json(openApiDocument));
 
   registerMagicLinks(app, options.sessions);
+  registerManagement(app);
 
   app.post("/v1/repos/:repoId/branches/:branch/push/intent", async (context) => {
     const repoId = context.req.param("repoId");

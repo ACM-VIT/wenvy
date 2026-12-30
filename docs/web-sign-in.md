@@ -20,7 +20,9 @@ For the browser test, create an empty disposable database on loopback. Set WENVY
 
 ~~~bash
 # 1. Worker
-psql "$WENVY_TEST_DATABASE" -v ON_ERROR_STOP=1 -f migrations/postgres/0005-web-sessions.sql
+for migration in migrations/postgres/*.sql; do
+  psql "$WENVY_TEST_DATABASE" -v ON_ERROR_STOP=1 -f "$migration" || exit 1
+done
 export CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_WENVY_DB="$WENVY_TEST_DATABASE"
 pnpm exec wrangler dev --local --ip 127.0.0.1 --port 8787 --local-upstream 127.0.0.1:8787 --upstream-protocol http --var LOCAL_MAIL_SINK:true
 

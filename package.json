@@ -19,6 +19,7 @@
     "dashboard:dev": "pnpm --filter @wenvy/dashboard dev",
     "dashboard:preview": "pnpm --filter @wenvy/dashboard preview",
     "test": "vitest run",
+    "test:postgres": "bash tests/postgres/run.sh",
     "test:browser": "node tests/browser/web-sign-in.mjs",
     "test:watch": "vitest",
     "worker:dev": "wrangler dev",

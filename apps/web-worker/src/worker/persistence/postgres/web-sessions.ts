@@ -13,27 +13,36 @@ export interface SessionStore {
   revoke(hash: string, target: string): Promise<"unauthorized" | "missing" | "current" | "other">;
 }
 
+export async function transaction<T>(connectionString: string, run: (client: Client) => Promise<T>) {
+  const db = new Client({ connectionString });
+  await db.connect();
+  try {
+    await db.query("BEGIN");
+    const result = await run(db);
+    await db.query("COMMIT");
+    return result;
+  } catch (error) {
+    await db.query("ROLLBACK");
+    throw error;
+  } finally {
+    await db.end();
+  }
+}
+
+export async function currentWebSession(db: Client, hash: string) {
+  const active = await db.query<{ id: string; user_id: string; email: string }>(
+    `SELECT s.id, s.user_id, s.email FROM web_sessions s JOIN users u ON u.id = s.user_id
+     JOIN user_emails e ON e.email = s.email AND e.user_id = s.user_id
+     WHERE s.session_token_hash = $1 AND s.revoked_at IS NULL
+       AND s.expires_at > now() AND u.status = 'active'`, [hash]);
+  return active.rows[0];
+}
+
 export class PostgresSessions implements SessionStore {
   constructor(private readonly connectionString: string) {}
 
-  private async transaction<T>(run: (client: Client) => Promise<T>) {
-    const db = new Client({ connectionString: this.connectionString });
-    await db.connect();
-    try {
-      await db.query("BEGIN");
-      const result = await run(db);
-      await db.query("COMMIT");
-      return result;
-    } catch (error) {
-      await db.query("ROLLBACK");
-      throw error;
-    } finally {
-      await db.end();
-    }
-  }
-
   issue(email: string, hash: string, agent: string, seconds: number) {
-    return this.transaction(async db => {
+    return transaction(this.connectionString, async db => {
       // Serialize simultaneous first sign-ins for the same address.
       await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [email]);
       const existing = await db.query("SELECT user_id FROM user_emails WHERE email = $1", [email]);
@@ -51,17 +60,9 @@ export class PostgresSessions implements SessionStore {
     });
   }
 
-  private async current(db: Client, hash: string) {
-    const active = await db.query<{ id: string; user_id: string; email: string }>(
-      `SELECT s.id, s.user_id, s.email FROM web_sessions s JOIN users u ON u.id = s.user_id
-       WHERE s.session_token_hash = $1 AND s.revoked_at IS NULL
-         AND s.expires_at > now() AND u.status = 'active'`, [hash]);
-    return active.rows[0];
-  }
-
   list(hash: string) {
-    return this.transaction(async db => {
-      const session = await this.current(db, hash);
+    return transaction(this.connectionString, async db => {
+      const session = await currentWebSession(db, hash);
       if (!session) return null;
       const active = await db.query<WebSession>(
         `SELECT id, user_agent AS "userAgent", created_at AS "createdAt", expires_at AS "expiresAt"
@@ -72,8 +73,8 @@ export class PostgresSessions implements SessionStore {
   }
 
   revoke(hash: string, target: string) {
-    return this.transaction<"unauthorized" | "missing" | "current" | "other">(async db => {
-      const session = await this.current(db, hash);
+    return transaction<"unauthorized" | "missing" | "current" | "other">(this.connectionString, async db => {
+      const session = await currentWebSession(db, hash);
       if (!session) return "unauthorized";
       const id = target === "current" ? session.id : target === "all" ? null : target;
       const revoked = await db.query(
