@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Command } from "commander";
-import { opaqueIdSchema, type PullRequest, type PushCommitRequest, type PushIntentRequest } from "@wenvy/contracts";
+import { opaqueIdSchema, repositoryAccessResponseSchema, type PullRequest, type PushCommitRequest, type PushIntentRequest } from "@wenvy/contracts";
 import {
   assertDataRole,
   canonicalizeEnvSnapshot,
@@ -84,7 +84,7 @@ program
 
 program
   .command("doctor")
-  .description("Check local config, token, and Worker API reachability")
+  .description("Check local config, connectivity, and repository access")
   .option("--remote-url <url>", "Worker API URL override")
   .option("--repo <repo>", "Repo ID override")
   .option("--branch <branch>", "Branch override")
@@ -601,40 +601,81 @@ async function runDoctor(options: ConnectionOptions & { readonly skipNetwork?: b
   }
   lines.push(`[ok] branch: ${branch}`);
 
-  if (readOptionalAuthToken(options.token) ?? deviceToken(remoteUrl)) {
+  const token = readOptionalAuthToken(options.token) ?? deviceToken(remoteUrl);
+  if (token) {
     lines.push("[ok] token: found");
   } else {
     ok = false;
     lines.push("[fail] token missing: run wenvy login or add WENVY_TOKEN=<token> to .env");
   }
 
-  if (options.skipNetwork === true) {
-    lines.push("[skip] remote health: skipped by --skip-network");
+  if (options.skipNetwork) {
+    lines.push("[skip] remote health and repository authorization");
   } else {
     const health = await fetchHealth(remoteUrl);
-    if (health.ok) {
-      lines.push(`[ok] remote health: ${remoteUrl}/health`);
-    } else {
+    if (!health.ok) {
       ok = false;
       lines.push(`[fail] remote health: ${health.reason}`);
+      lines.push("[skip] repository authorization: API unreachable");
+    } else {
+      lines.push("[ok] remote health: API reachable");
+      if (token && repo && repo !== "repo_demo_replace_me") {
+        ok = await reportRepositoryAccess(lines, remoteUrl, repo, branch, token) && ok;
+      } else {
+        lines.push("[skip] repository authorization: token and repository required");
+      }
     }
   }
 
   lines.push("");
-  lines.push(ok ? "Ready." : "Not ready yet. Fix the failed checks above, then rerun wenvy doctor.");
+  lines.push(ok ? (options.skipNetwork ? "Local checks passed." : "Ready.") : "Not ready yet. Fix the failed checks above, then rerun wenvy doctor.");
   lines.push("");
   return { ok, output: lines.join("\n") };
 }
 
+async function reportRepositoryAccess(lines: string[], remoteUrl: string, repo: string, branch: string, token: string) {
+  const origin = new URL(remoteUrl);
+  if (origin.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(origin.hostname)) {
+    lines.push("[fail] repository authorization: use an HTTPS API URL");
+    return false;
+  }
+  try {
+    const url = dataPlaneUrl(remoteUrl, "/v1/repos", repo, "branches", branch, "access");
+    const response = await fetch(url, {
+      headers: authHeaders(token, { accept: "application/json" }),
+      redirect: "error",
+      signal: AbortSignal.timeout(5000)
+    });
+    if (response.status === 401) {
+      lines.push("[fail] credential rejected: sign in again or use an active, unexpired service token");
+      return false;
+    }
+    if (!response.ok) {
+      lines.push(`[fail] authorization check returned HTTP ${response.status}`);
+      return false;
+    }
+
+    const access = repositoryAccessResponseSchema.parse(await response.json());
+    lines.push("[ok] credential: valid");
+    if (access.pull) lines.push("[ok] pull: allowed");
+    else lines.push("[fail] pull: denied. Check the repository ID, branch name and token scope or team role.");
+    lines.push(access.push ? "[ok] push: allowed" : "[info] push: denied");
+    return access.pull;
+  } catch {
+    lines.push("[fail] repository authorization: no valid response from API");
+    return false;
+  }
+}
+
 async function fetchHealth(remoteUrl: string): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
   try {
-    const response = await fetch(`${remoteUrl}/health`);
+    const response = await fetch(remoteUrl + "/health", { redirect: "error", signal: AbortSignal.timeout(5000) });
     if (!response.ok) {
-      return { ok: false, reason: `${remoteUrl}/health returned HTTP ${response.status}` };
+      return { ok: false, reason: "API returned HTTP " + response.status };
     }
     return { ok: true };
-  } catch (error) {
-    return { ok: false, reason: error instanceof Error ? error.message : "unknown network error" };
+  } catch {
+    return { ok: false, reason: "API request failed" };
   }
 }
 

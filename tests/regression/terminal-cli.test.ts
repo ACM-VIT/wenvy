@@ -116,7 +116,7 @@ describe("terminal CLI regression", () => {
     expect(result.stderr).toBe("");
     expect(result.stdout).toContain("[ok] repo: git_ACM-VIT_ExamCooker-2024 (detected from git)");
     expect(result.stdout).not.toContain("repo missing");
-    expect(result.stdout).toContain("Ready.");
+    expect(result.stdout).toContain("Local checks passed.");
   });
 
   it("checks project readiness without requiring network when skipped", async () => {
@@ -138,7 +138,7 @@ describe("terminal CLI regression", () => {
     expect(result.stdout).toContain("[ok] config found");
     expect(result.stdout).toContain("[ok] token: found");
     expect(result.stdout).toContain("[skip] remote health");
-    expect(result.stdout).toContain("Ready.");
+    expect(result.stdout).toContain("Local checks passed.");
   });
 
   it("loads the token from the project .env file", async () => {
@@ -159,7 +159,7 @@ describe("terminal CLI regression", () => {
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
     expect(result.stdout).toContain("[ok] token: found");
-    expect(result.stdout).toContain("Ready.");
+    expect(result.stdout).toContain("Local checks passed.");
   });
 
   it("prints demo endpoints that match the deployed dashboard and API", async () => {

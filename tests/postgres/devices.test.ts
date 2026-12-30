@@ -121,6 +121,13 @@ describe.skipIf(!cluster)("CLI device sessions", () => {
       VALUES ('ci','test','` + org.id + `','active',now());
       INSERT INTO service_account_tokens(id,service_account_id,token_hash,scope_type,scope_id,allowed_branches,capabilities,created_at)
       VALUES ('token','ci','` + await sha256Hex(service) + `','repo','` + repo.id + `','["main"]','pull_only',now())`);
+    const access = async (token: string, repoId: string) =>
+      cli("repos/" + repoId + "/branches/main/access", undefined, token);
+    expect(await (await access(a, repo.id)).json()).toEqual({ pull: true, push: true });
+    expect(await (await access(service, repo.id)).json()).toEqual({ pull: true, push: false });
+    expect(await (await access(service, "unknown")).json()).toEqual({ pull: false, push: false });
+    expect(await (await access(a, "unknown")).json()).toEqual({ pull: false, push: false });
+    expect((await access("bad", repo.id)).status).toBe(401);
     expect(await pull(a)).toBe(200);
     const deviceId = sql("-c", "SELECT id FROM user_ssh_keys WHERE fingerprint='" + first.fingerprint + "'");
     expect(events.at(-1)).toMatchObject({ actorType: "user", actorUserId: org.userId, metadata: { deviceId } });

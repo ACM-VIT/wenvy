@@ -682,6 +682,7 @@ function fakeServiceAccountTokenRepository(
   return {
     findByTokenHash: vi.fn(async () => ({
       tokenId: "token_01JY7X0WENVYAAA",
+      repoId,
       serviceAccountId,
       organizationId: "org_01JY7X0WENVYAAAA",
       policy: {

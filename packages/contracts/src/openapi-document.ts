@@ -1,6 +1,6 @@
 import * as devices from "./devices.js";
 import { z } from "zod";
-import { consumeTokenRequestSchema } from "./http-contracts.js";
+import { consumeTokenRequestSchema, repositoryAccessResponseSchema } from "./http-contracts.js";
 import * as management from "./management.js";
 
 export interface OpenApiDocument {
@@ -87,6 +87,7 @@ export const openApiDocument = {
       }
     },
     schemas: {
+      RepositoryAccessResponse: z.toJSONSchema(repositoryAccessResponseSchema),
       ErrorResponse: {
         type: "object",
         required: ["error"],
@@ -490,6 +491,18 @@ export const openApiDocument = {
           "200": jsonResponse("PushCommitResponse"),
           ...errorResponses
         }
+      }
+    },
+    "/v1/repos/{repoId}/branches/{branch}/access": {
+      get: {
+        operationId: "inspectRepositoryAccess",
+        summary: "Check current credential access to a repository and branch",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "repoId", in: "path", required: true, schema: z.toJSONSchema(management.repositoryScope.shape.repoId) },
+          { name: "branch", in: "path", required: true, schema: { type: "string" } }
+        ],
+        responses: { "200": jsonResponse("RepositoryAccessResponse"), ...errorResponses }
       }
     },
     "/v1/repos/{repoId}/branches/{branch}/pull": {

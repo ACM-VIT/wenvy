@@ -1,8 +1,8 @@
 import { registerDevices } from "./devices.js";
-import { authorizeDevice } from "./persistence/postgres/devices.js";
+import { authorizeDevice, inspectDeviceAccess } from "./persistence/postgres/devices.js";
 import { registerManagement } from "./management.js";
 import type { SessionStore } from "./persistence/postgres/web-sessions.js";
-import { registerMagicLinks } from "./magic-link.js";
+import { localApi, registerMagicLinks } from "./magic-link.js";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
@@ -16,6 +16,7 @@ import {
   pullRequestSchema,
   pushCommitRequestSchema,
   pushIntentRequestSchema,
+  repositoryScope,
   rotationRequestSchema,
   serviceAccountAuthorizeRequestSchema
 } from "@wenvy/contracts";
@@ -23,6 +24,7 @@ import {
   authorizeServiceAccount,
   createSnapshotObjectKey,
   sha256Hex,
+  serviceAccountCredentialFailure,
   type ServiceAccountOperation,
   validateEnvelopePayload,
   verifyGithubWebhookSignature
@@ -103,6 +105,40 @@ export function createHonoApp(options: HonoAppOptions = {}): Hono<AppBindings> {
   registerMagicLinks(app, options.sessions);
   registerManagement(app);
   registerDevices(app);
+
+  app.get("/v1/repos/:repoId/branches/:branch/access", async context => {
+    context.header("Cache-Control", "no-store");
+    const token = readBearerToken(context.req.header("Authorization"));
+    if (!token) return context.json({ error: "credential-required" }, 401);
+    const secure = new URL(context.req.url).protocol === "https:";
+    if (!secure && (!localApi(context) || /^wd1_/u.test(token))) {
+      return context.json({ error: "https-required" }, 403);
+    }
+    const repoId = repositoryScope.shape.repoId.parse(context.req.param("repoId"));
+    const branch = context.req.param("branch");
+    const validPushBranch = branchName.safeParse(branch).success;
+
+    if (/^wd1_[a-f0-9]{64}$/u.test(token)) {
+      const access = await inspectDeviceAccess(context.env.WENVY_DB.connectionString, token, repoId);
+      return access
+        ? context.json({ pull: access.pull, push: access.push && validPushBranch })
+        : context.json({ error: "invalid-or-expired-device-session" }, 401);
+    }
+
+    const repository = options.serviceAccountTokenRepository ?? createServiceAccountTokenRepository(context.env);
+    const record = await repository.findByTokenHash({ tokenHash: await sha256Hex(token) });
+    if (!record) return context.json({ error: "credential-invalid" }, 401);
+    const now = new Date();
+    const failure = serviceAccountCredentialFailure(record.policy, now);
+    if (failure) return context.json({ error: failure }, 401);
+    if (record.repoId !== repoId) return context.json({ pull: false, push: false });
+
+    const input = { token: record.policy, branchName: branch, now };
+    return context.json({
+      pull: authorizeServiceAccount({ ...input, operation: "pull" }).allowed,
+      push: validPushBranch && authorizeServiceAccount({ ...input, operation: "push" }).allowed
+    });
+  });
 
   app.post("/v1/repos/:repoId/branches/:branch/push/intent", async (context) => {
     const repoId = context.req.param("repoId");

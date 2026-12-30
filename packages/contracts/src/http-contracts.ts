@@ -64,3 +64,8 @@ export type PullRequest = z.infer<typeof pullRequestSchema>;
 export type ServiceAccountAuthorizeRequest = z.infer<typeof serviceAccountAuthorizeRequestSchema>;
 export type EnvelopeValidationRequest = z.infer<typeof envelopeValidationRequestSchema>;
 export type RotationRequest = z.infer<typeof rotationRequestSchema>;
+
+export const repositoryAccessResponseSchema = z.object({
+  pull: z.boolean(),
+  push: z.boolean()
+}).strict();

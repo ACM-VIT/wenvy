@@ -32,6 +32,7 @@ describe("HTTP contracts regression", () => {
       "/v1/manage/repositories/archive",
       "/v1/manage/repositories/rename",
       "/v1/manage/teams",
+      "/v1/repos/{repoId}/branches/{branch}/access",
       "/v1/repos/{repoId}/branches/{branch}/blobs/{commitId}",
       "/v1/repos/{repoId}/branches/{branch}/pull",
       "/v1/repos/{repoId}/branches/{branch}/push/commit",

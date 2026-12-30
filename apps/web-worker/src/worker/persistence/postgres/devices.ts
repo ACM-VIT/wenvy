@@ -96,20 +96,36 @@ export async function currentDevice(db: Client, hash: string) {
     [hash])).rows[0];
 }
 
+async function repositoryAccess(db: Client, userId: string, repoId: string) {
+  // Data access requires direct membership of the owning team.
+  return (await db.query<{ organization_id: string; role: DataRole; archived_at: Date | null }>(
+      `SELECT r.organization_id,tm.role,r.archived_at FROM repos r
+       JOIN organizations o ON o.id=r.organization_id AND o.deleted_at IS NULL
+       JOIN teams t ON t.id=r.team_id AND t.deleted_at IS NULL
+       JOIN organization_members m ON m.organization_id=o.id AND m.user_id=$2 AND m.status='active'
+       JOIN team_members tm ON tm.team_id=t.id AND tm.user_id=m.user_id AND tm.status='active'
+       WHERE r.id=$1`, [repoId, userId])).rows[0];
+}
+
+export function inspectDeviceAccess(connection: string, token: string, repoId: string) {
+  return transaction(connection, async db => {
+    const device = await currentDevice(db, await sha256Hex(token));
+    if (!device) return null;
+    const access = await repositoryAccess(db, device.userId, repoId);
+    return {
+      pull: !!access && canRead(access.role),
+      push: !!access && !access.archived_at && canWrite(access.role)
+    };
+  });
+}
+
 export async function authorizeDevice(connection: string, token: string, input: {
   repoId: string; branch: string; operation: "pull" | "push"; action: string;
 }) {
   return transaction(connection, async db => {
     const device = await currentDevice(db, await sha256Hex(token));
     if (!device) return null;
-    // Data access requires direct membership of the owning team.
-    const access = (await db.query<{ organization_id: string; role: DataRole; archived_at: Date | null }>(
-      `SELECT r.organization_id,tm.role,r.archived_at FROM repos r
-       JOIN organizations o ON o.id=r.organization_id AND o.deleted_at IS NULL
-       JOIN teams t ON t.id=r.team_id AND t.deleted_at IS NULL
-       JOIN organization_members m ON m.organization_id=o.id AND m.user_id=$2 AND m.status='active'
-       JOIN team_members tm ON tm.team_id=t.id AND tm.user_id=m.user_id AND tm.status='active'
-       WHERE r.id=$1`, [input.repoId, device.userId])).rows[0];
+    const access = await repositoryAccess(db, device.userId, input.repoId);
     const allowed = access && (input.operation === "pull" ? canRead(access.role) :
       !access.archived_at && canWrite(access.role));
     await audit({ db, userId: device.userId }, input.action + ".authorize", {
