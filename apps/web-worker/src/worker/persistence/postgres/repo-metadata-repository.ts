@@ -1,3 +1,5 @@
+import { branchName } from "@wenvy/contracts";
+import { AccessError, lockOrganization, requireRole, type Actor } from "./access.js";
 import { Client } from "pg";
 import {
   applyPushCommit,
@@ -135,7 +137,13 @@ async function loadBranchState(
   ref: BranchRef,
   options: { readonly createIfMissing: boolean; readonly forUpdate: boolean }
 ): Promise<BranchPushState> {
+  // Share-lock through commit so archival cannot race an in-flight push.
+  const repo = await client.query<{ archived_at: Date | null }>(
+    "SELECT archived_at FROM repos WHERE id=$1" + (options.forUpdate ? " FOR SHARE" : ""), [ref.repoId]);
+  if (!repo.rows.length) throw new AccessError(403, "unassigned-repository");
   if (options.createIfMissing) {
+    if (repo.rows[0]!.archived_at) throw new AccessError(409, "repository-archived");
+    branchName.parse(ref.branch);
     await ensureBranch(client, ref);
   }
   const headResult = await client.query<HeadRow>(
@@ -246,12 +254,14 @@ async function persistCommittedSnapshot(
   input: PushCommitInput,
   snapshot: SnapshotCommitRecord
 ): Promise<void> {
-  await client.query(
+  const inserted = await client.query(
     `INSERT INTO commits (id, repo_id, created_at)
      VALUES ($1, $2, $3)
-     ON CONFLICT (id) DO NOTHING`,
+     ON CONFLICT (id) DO UPDATE SET id=commits.id WHERE commits.repo_id=EXCLUDED.repo_id
+     RETURNING id`,
     [snapshot.commit, ref.repoId, snapshot.createdAt]
   );
+  if (!inserted.rowCount) throw new AccessError(409, "commit-conflict");
   if (snapshot.parentCommit) {
     await client.query(
       `INSERT INTO commit_parents (commit_id, parent_commit_id)
@@ -291,4 +301,64 @@ async function persistCommittedSnapshot(
 
 function toIsoString(value: string | Date): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+interface TeamScope {
+  organizationId: string;
+  teamId: string;
+}
+interface RepositoryScope extends TeamScope {
+  repoId: string;
+}
+
+// Management runs on the caller's web-session transaction, including its audit record.
+export async function listRepositories(actor: Actor, scope: TeamScope) {
+  await requireRole(actor, scope, "viewer");
+  const result = await actor.db.query(
+    `SELECT id, name, archived_at AS "archivedAt" FROM repos
+     WHERE organization_id=$1 AND team_id=$2 ORDER BY name`, [scope.organizationId, scope.teamId]);
+  return { repositories: result.rows };
+}
+
+export async function provisionRepository(actor: Actor, scope: TeamScope, id: string, name: string) {
+  await lockOrganization(actor.db, scope.organizationId);
+  await requireRole(actor, scope, "admin");
+  await actor.db.query(
+    "INSERT INTO repos(id,organization_id,team_id,name,created_by) VALUES ($1,$2,$3,$4,$5)",
+    [id, scope.organizationId, scope.teamId, name, actor.userId]);
+  return { id, name, archivedAt: null };
+}
+
+async function requireRepository(actor: Actor, scope: RepositoryScope, write: boolean) {
+  if (write) await lockOrganization(actor.db, scope.organizationId);
+  await requireRole(actor, scope, write ? "admin" : "viewer");
+  const result = await actor.db.query(
+    "SELECT archived_at FROM repos WHERE organization_id=$1 AND team_id=$2 AND id=$3" +
+      (write ? " FOR UPDATE" : ""), [scope.organizationId, scope.teamId, scope.repoId]);
+  if (!result.rowCount) throw new AccessError(403, "forbidden");
+  if (write && result.rows[0].archived_at) throw new AccessError(409, "repository-archived");
+}
+
+export async function updateRepository(actor: Actor, scope: RepositoryScope, change: { name: string } | "archive") {
+  await requireRepository(actor, scope, true);
+  const fields = ' RETURNING id, name, archived_at AS "archivedAt"';
+  const result = change === "archive"
+    ? await actor.db.query("UPDATE repos SET archived_at=clock_timestamp() WHERE id=$1" + fields, [scope.repoId])
+    : await actor.db.query("UPDATE repos SET name=$2 WHERE id=$1" + fields, [scope.repoId, change.name]);
+  return result.rows[0];
+}
+
+export async function listBranches(actor: Actor, scope: RepositoryScope) {
+  await requireRepository(actor, scope, false);
+  const result = await actor.db.query(
+    'SELECT name, head_commit_id AS "headCommit" FROM branches WHERE repo_id=$1 ORDER BY name', [scope.repoId]);
+  return { branches: result.rows };
+}
+
+export async function provisionBranch(actor: Actor, scope: RepositoryScope, name: string) {
+  await requireRepository(actor, scope, true);
+  await actor.db.query(
+    "INSERT INTO branches(repo_id,name,head_commit_id,created_at,updated_at) VALUES ($1,$2,NULL,now(),now())",
+    [scope.repoId, name]);
+  return { name, headCommit: null };
 }

@@ -1,3 +1,4 @@
+import { AccessError } from "../persistence/postgres/access.js";
 import {
   createRepoMetadataRepository,
   type BranchRef,
@@ -43,6 +44,15 @@ export class RepoBranchCoordinator implements DurableObject {
   }
 
   async fetch(request: Request): Promise<Response> {
+    try {
+      return await this.dispatch(request);
+    } catch (error) {
+      if (error instanceof AccessError) return Response.json({ error: error.message }, { status: error.status });
+      throw error;
+    }
+  }
+
+  private async dispatch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.method !== "POST") {
       return Response.json({ error: "not-found" }, { status: 404 });

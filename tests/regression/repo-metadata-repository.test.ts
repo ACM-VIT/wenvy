@@ -182,6 +182,9 @@ class InMemoryRepoMetadataSqlClient implements RepoMetadataSqlClient {
     if (normalized === "BEGIN" || normalized === "COMMIT" || normalized === "ROLLBACK") {
       return result([]);
     }
+    if (normalized.startsWith("SELECT archived_at FROM repos")) {
+      return result([{ archived_at: null } as T]);
+    }
     if (normalized.startsWith("INSERT INTO branches")) {
       const [repoId, branch, createdAt, updatedAt] = values as [string, string, string, string];
       const key = branchKey(repoId, branch);
@@ -262,7 +265,7 @@ class InMemoryRepoMetadataSqlClient implements RepoMetadataSqlClient {
       if (!this.commits.has(commitId)) {
         this.commits.set(commitId, { id: commitId, repo_id: repoId, created_at: createdAt });
       }
-      return result([]);
+      return result(this.commits.get(commitId)?.repo_id === repoId ? [{ id: commitId } as T] : []);
     }
     if (normalized.startsWith("INSERT INTO commit_parents")) {
       const [commitId, parentCommitId] = values as [string, string];

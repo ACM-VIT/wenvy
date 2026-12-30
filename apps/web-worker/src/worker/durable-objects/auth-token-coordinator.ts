@@ -1,5 +1,7 @@
 import { consumeSingleUseToken, type SingleUseTokenState } from "@wenvy/domain";
 
+type PendingLogin = SingleUseTokenState & { email: string };
+
 export class AuthTokenCoordinator implements DurableObject {
   private readonly ctx: DurableObjectState;
 
@@ -13,27 +15,30 @@ export class AuthTokenCoordinator implements DurableObject {
     if (request.method === "POST" && url.pathname === "/register") {
       return this.register(request);
     }
-    if (request.method === "POST" && url.pathname === "/consume") {
-      return this.consume(request);
+    if (request.method === "POST" && url.pathname === "/verify") {
+      return this.verify(request);
     }
     return Response.json({ error: "not-found" }, { status: 404 });
   }
 
+  async alarm(): Promise<void> {
+    await this.ctx.storage.deleteAll();
+  }
+
   private async register(request: Request): Promise<Response> {
-    const input = (await request.json()) as SingleUseTokenState;
-    await this.ctx.storage.put<SingleUseTokenState>("token", input);
+    const input = (await request.json()) as PendingLogin;
+    await this.ctx.storage.setAlarm(Date.parse(input.expiresAt));
+    await this.ctx.storage.put<PendingLogin>("token", input);
     return Response.json({ registered: true });
   }
 
-  private async consume(request: Request): Promise<Response> {
+  private async verify(request: Request): Promise<Response> {
     const input = (await request.json()) as {
       readonly browserFingerprintHash?: string;
       readonly ipAddress?: string;
     };
-    const token = await this.ctx.storage.get<SingleUseTokenState>("token");
-    if (!token) {
-      return Response.json({ status: "missing" }, { status: 404 });
-    }
+    const token = await this.ctx.storage.get<PendingLogin>("token");
+    if (!token) return Response.json({ status: "missing" }, { status: 404 });
 
     const result = consumeSingleUseToken({
       token,
@@ -42,13 +47,9 @@ export class AuthTokenCoordinator implements DurableObject {
       ...(input.ipAddress ? { ipAddress: input.ipAddress } : {})
     });
 
-    if (result.status === "consumed") {
-      await this.ctx.storage.put<SingleUseTokenState>("token", {
-        ...token,
-        usedAt: result.consumedAt
-      });
-    }
-
-    return Response.json(result, { status: result.status === "consumed" ? 200 : 409 });
+    // PostgreSQL consumes the token atomically with the session insert.
+    return result.status === "consumed"
+      ? Response.json({ email: token.email, expiresAt: token.expiresAt })
+      : Response.json(result, { status: 409 });
   }
 }

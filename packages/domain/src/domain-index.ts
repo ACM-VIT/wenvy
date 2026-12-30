@@ -10,3 +10,4 @@ export * from "./rbac/roles.js";
 export * from "./service-accounts/service-account-authz.js";
 export * from "./snapshot/canonical-snapshot.js";
 export * from "./storage/object-key.js";
+export * from "./auth/device-signature.js";
