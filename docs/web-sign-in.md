@@ -16,11 +16,13 @@ Read test mail from http://127.0.0.1:8025/emails using the X-Test-Mailbox header
 
 Apply migrations/postgres/0005-web-sessions.sql before enabling login. Each successful redemption issues a seven-day, host-only HttpOnly session cookie. On HTTPS the name has a __Host- prefix and Secure is required. All account requests require the exact dashboard origin. The server stores only a hash of the bearer cookie and checks expiry, status and revocation on each request. Users can sign out from Account, revoke another browser or end all sessions. These sessions do not authorize service-token sync.
 
-For the browser test, create an empty disposable database on loopback. Set WENVY_TEST_DATABASE to its connection URL in each relevant shell. The test updates expiry only for its own randomly generated test address. Stop any manually started mailbox first. Use three terminals from the repository root.
+For the browser test, create an empty disposable database on loopback. Set WENVY_TEST_DATABASE to its connection URL in each relevant shell. The test forces a session insert failure and updates expiry for its randomly generated test address. Stop any manually started mailbox first. Use three terminals from the repository root.
 
 ~~~bash
 # 1. Worker
-psql "$WENVY_TEST_DATABASE" -v ON_ERROR_STOP=1 -f migrations/postgres/0005-web-sessions.sql
+for migration in migrations/postgres/*.sql; do
+  psql "$WENVY_TEST_DATABASE" -v ON_ERROR_STOP=1 -f "$migration" || exit 1
+done
 export CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_WENVY_DB="$WENVY_TEST_DATABASE"
 pnpm exec wrangler dev --local --ip 127.0.0.1 --port 8787 --local-upstream 127.0.0.1:8787 --upstream-protocol http --var LOCAL_MAIL_SINK:true
 
@@ -37,3 +39,8 @@ Keep the port on the local upstream so Wrangler preserves the dashboard origin i
 Apply `0005a-web-session-retention.sql` after `0005-web-sessions.sql`. The scheduled
 Worker removes up to 1,000 sessions per run once they have been expired or revoked
 for seven days.
+
+Apply `0005b-web-session-redemption.sql` before deploying the updated sign-in Worker.
+The browser-bound link becomes used when the PostgreSQL session insert commits.
+If session storage is temporarily unavailable, reopen the same email link in the
+requesting browser before it expires.

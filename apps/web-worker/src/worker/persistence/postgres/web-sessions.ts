@@ -7,8 +7,13 @@ export interface WebSession {
   expiresAt: Date;
 }
 
+interface LoginRedemption {
+  tokenHash: string;
+  expiresAt: string;
+}
+
 export interface SessionStore {
-  issue(email: string, hash: string, agent: string, seconds: number): Promise<boolean>;
+  issue(email: string, hash: string, agent: string, seconds: number, login?: LoginRedemption): Promise<boolean>;
   list(hash: string): Promise<{ email: string; current: string; sessions: WebSession[] } | null>;
   revoke(hash: string, target: string): Promise<"unauthorized" | "missing" | "current" | "other">;
 }
@@ -46,7 +51,7 @@ export class PostgresSessions implements SessionStore {
     });
   }
 
-  issue(email: string, hash: string, agent: string, seconds: number) {
+  issue(email: string, hash: string, agent: string, seconds: number, login?: LoginRedemption) {
     return this.transaction(async db => {
       // Serialize simultaneous first sign-ins for the same address.
       await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [email]);
@@ -58,9 +63,12 @@ export class PostgresSessions implements SessionStore {
         await db.query("INSERT INTO user_emails(email, user_id) VALUES ($1, $2)", [email, userId]);
       }
       const result = await db.query(
-        `INSERT INTO web_sessions(user_id, email, session_token_hash, user_agent, expires_at)
-         SELECT id, $2, $3, $4, now() + $5 * interval '1 second'
-         FROM users WHERE id = $1 AND status = 'active'`, [userId, email, hash, agent, seconds]);
+        `INSERT INTO web_sessions(user_id, email, session_token_hash, user_agent, expires_at, login_token_hash)
+         SELECT id, $2, $3, $4, now() + $5 * interval '1 second', $6
+         FROM users WHERE id = $1 AND status = 'active'
+           AND ($7::timestamptz IS NULL OR $7 > clock_timestamp())
+         ON CONFLICT (login_token_hash) DO NOTHING`,
+        [userId, email, hash, agent, seconds, login?.tokenHash ?? null, login?.expiresAt ?? null]);
       return result.rowCount === 1;
     });
   }

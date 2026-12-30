@@ -90,19 +90,24 @@ export function registerMagicLinks(app: Hono<{ Bindings: WorkerEnv }>, store?: S
     const cookie = getCookie(c, cookieName(c, "login"));
     if (!cookie) return c.json({ error: "browser-mismatch" }, 403);
     const namespace = c.env.AUTH_TOKEN_COORDINATOR;
-    const result = await namespace.get(namespace.idFromName(await sha256Hex(token))).fetch("https://auth-token/consume", {
+    const tokenHash = await sha256Hex(token);
+    const result = await namespace.get(namespace.idFromName(tokenHash)).fetch("https://auth-token/verify", {
       method: "POST", body: JSON.stringify({ browserFingerprintHash: await sha256Hex(cookie) })
     });
     if (!result.ok) return c.json({ error: "invalid-or-expired-link" }, 409);
-    const { email, consumedAt } = await result.json<{ email: string; consumedAt: string }>();
+    const { email, expiresAt } = await result.json<{ email: string; expiresAt: string }>();
     const session = randomToken();
     const agent = (c.req.header("User-Agent") ?? "Unknown browser").slice(0, 250);
-    if (!email || !await sessions(c).issue(email, await sha256Hex(session), agent, sessionSeconds)) {
-      return c.json({ error: "sign-in-unavailable" }, 403);
+    let issued: boolean;
+    try {
+      issued = await sessions(c).issue(email, await sha256Hex(session), agent, sessionSeconds, { tokenHash, expiresAt });
+    } catch {
+      return c.json({ error: "sign-in-unavailable" }, 503);
     }
+    if (!issued) return c.json({ error: "invalid-or-expired-link" }, 409);
     writeCookie(c, "session", session, sessionSeconds);
     writeCookie(c, "login", "", 0);
-    return c.json({ status: "consumed", consumedAt });
+    return c.json({ status: "consumed", consumedAt: new Date().toISOString() });
   });
 
   app.post("/v1/auth/magic-link/cancel", c => {

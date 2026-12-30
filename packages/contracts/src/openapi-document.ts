@@ -372,6 +372,7 @@ export const openApiDocument = {
         requestBody: jsonContent("ConsumeTokenRequest"),
         responses: {
           "200": jsonResponse("ConsumeTokenResponse"),
+          "503": jsonResponse("ErrorResponse"),
           ...errorResponses
         }
       }

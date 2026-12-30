@@ -42,13 +42,19 @@ export default function App() {
   const api = useApiStatus()
   const [identity, setIdentity] = useState(0)
   const lastSession = useRef<string | null | undefined>(undefined)
-  const onSession = useCallback((session: string | null, signedIn: boolean) => {
-    const previous = lastSession.current
-    lastSession.current = session
-    if (!signedIn && (previous === undefined || previous === session)) return
+  const resetSync = useCallback(() => {
     sessionStorage.removeItem("wenvy.dashboard.sync")
     setIdentity(n => n + 1)
   }, [])
+  const onSession = useCallback((session: string | null) => {
+    const previous = lastSession.current
+    lastSession.current = session
+    if (previous !== undefined && previous !== session) resetSync()
+  }, [resetSync])
+  const onSignIn = useCallback(() => {
+    lastSession.current = undefined
+    resetSync()
+  }, [resetSync])
   const sync = useCliSync(identity)
   const Active = view === 'account' ? null : VIEWS[view]
 
@@ -66,7 +72,7 @@ export default function App() {
             exit={{ opacity: 0, y: -8 }}
             transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
           >
-            {Active ? <Active api={api} sync={sync} /> : <Account onSession={onSession} />}
+            {Active ? <Active api={api} sync={sync} /> : <Account onSession={onSession} onSignIn={onSignIn} />}
           </motion.section>
         </AnimatePresence>
       </main>

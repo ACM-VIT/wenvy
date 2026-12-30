@@ -19,8 +19,8 @@
 7. If user does not exist, create user shell account and mark onboarding state.
 
 Cloudflare implementation note:
-- Token consumption is coordinated through an `AuthTokenCoordinator` Durable Object so a magic link cannot be redeemed twice from different edge locations.
-- The durable audit/session record is persisted to Postgres after the Durable Object accepts the redemption.
+- An `AuthTokenCoordinator` Durable Object checks the browser binding and expiry.
+- PostgreSQL records each token hash at most once in the transaction that creates a web session. A failed insert leaves the email link available until it expires.
 
 Device binding rationale:
 - Prevents magic link interception attacks: an attacker who captures the email link cannot use it from a different browser/device.

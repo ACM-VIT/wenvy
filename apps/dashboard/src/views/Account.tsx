@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { dashboardApiBaseUrl } from "../api-client";
 
 interface AccountInfo {
@@ -13,6 +13,9 @@ async function request(path: string, body?: Record<string, string>) {
     ...(body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {})
   });
   if (response.status === 401) return null;
+  if (response.status === 503 && path === "magic-link/consume") {
+    throw new Error("Sign-in is temporarily unavailable. Open the same email link again in this browser.");
+  }
   if (response.status === 429) throw new Error("Too many requests. Try again in ten minutes.");
   if (!response.ok) throw new Error(path === "magic-link/consume"
     ? "This link is invalid or expired. Request a new one in this browser."
@@ -20,36 +23,54 @@ async function request(path: string, body?: Record<string, string>) {
   return response.json();
 }
 
-export function Account({ onSession }: { onSession: (id: string | null, signedIn: boolean) => void }) {
+export function Account({ onSession, onSignIn }: {
+  onSession: (id: string | null) => void;
+  onSignIn: () => void;
+}) {
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const generation = useRef(0);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const refresh = useCallback(async (action?: string, body?: Record<string, string>) => {
     const id = ++generation.current;
+    const isCurrent = () => mounted.current && id === generation.current;
     if (action) setBusy(true);
     setError("");
     try {
-      if (action) await request(action, body ?? {});
-      if (id !== generation.current) return;
+      const result = action ? await request(action, body ?? {}) : undefined;
+      if (!isCurrent()) return;
+      if (action === "sessions/revoke" && (result === null || result?.signedOut === true)) {
+        setAccount(null);
+        setWaiting(false);
+        onSession(null);
+        return;
+      }
+      if (action === "magic-link/consume" && result?.status === "consumed") {
+        onSignIn();
+      }
       if (action === "magic-link/request") {
         setWaiting(true);
         return;
       }
-      const result: AccountInfo | null = await request("sessions");
-      if (id !== generation.current) return;
-      onSession(result?.current ?? null, action === "magic-link/consume");
-      setAccount(result);
-      if (result || action) setWaiting(false);
+      const current: AccountInfo | null = await request("sessions");
+      if (!isCurrent()) return;
+      onSession(current?.current ?? null);
+      setAccount(current);
+      if (current || action) setWaiting(false);
     } catch (err) {
-      if (id !== generation.current) return;
+      if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : "Unable to check your session.");
     } finally {
-      if (id === generation.current) setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
-  }, [onSession]);
+  }, [onSession, onSignIn]);
 
   const started = useRef(false);
   useEffect(() => {
