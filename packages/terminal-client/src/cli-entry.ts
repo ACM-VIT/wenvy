@@ -200,7 +200,8 @@ program
       );
       const status = readStringField(response, "status");
       if (status === "empty") {
-        await cache.save({ head: null });
+        // An empty branch with the same base can still have an accepted push intent.
+        if (state.head !== null) await cache.save({ head: null });
       } else if (status === "up-to-date") {
         if (readStringField(response, "headCommit") !== body.knownHead) throw new Error("unexpected remote head");
       } else if (status !== "snapshot") {

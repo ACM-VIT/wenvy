@@ -72,6 +72,24 @@ try {
   await first.getByRole("link", { name: "account" }).click();
   await button(first, "Sign out").waitFor();
 
+  const syncStorageKey = "wenvy.dashboard.sync";
+  const savedSync = JSON.stringify({ repo: "disposable-test-repo", branch: "main" });
+  await first.evaluate(({ key, value }) => sessionStorage.setItem(key, value), { key: syncStorageKey, value: savedSync });
+  await first.getByRole("link", { name: "overview" }).click();
+  await first.getByRole("heading", { name: "Account", exact: true }).waitFor({ state: "detached" });
+  await first.getByRole("link", { name: "account" }).click();
+  await button(first, "Sign out").waitFor();
+  assert.equal(await first.evaluate(key => sessionStorage.getItem(key), syncStorageKey), savedSync);
+
+  const sessionUrl = api + "/v1/auth/sessions";
+  await first.route(sessionUrl, route => route.fulfill({
+    status: 503, headers: { "access-control-allow-origin": origin, "access-control-allow-credentials": "true" }
+  }));
+  await first.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await first.getByRole("alert").filter({ hasText: "The request failed" }).waitFor();
+  assert.equal(await button(first, "Sign out").count(), 1);
+  await first.unroute(sessionUrl);
+
   const recipient = "invite-" + email;
   const invited = await device();
   await login(invited, recipient);
