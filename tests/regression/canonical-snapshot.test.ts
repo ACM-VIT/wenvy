@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { canonicalizeEnvSnapshot } from "@wenvy/domain";
+import { canonicalizeEnvSnapshot, decodeCanonicalSnapshot, formatEnvText, parseEnvText } from "@wenvy/domain";
 
 describe("canonical env snapshots", () => {
   it("serializes keys in UTF-8 byte order with a single trailing newline", async () => {
@@ -57,4 +57,26 @@ EMPTY=
     expect(fromText.canonicalText).toBe(fromRecord.canonicalText);
     expect(fromText.sha256Hex).toBe(fromRecord.sha256Hex);
   });
+});
+
+describe("environment codec v1", () => {
+  it("distinguishes source literals from wire escapes and round trips arbitrary values", async () => {
+    const source = "# comment\r\nA=b64:YWJj\r\nB='  雪=🌊  '\r\nC=\"one\\ntwo\"\r\nD=x # y  \r\nE=\r\n__proto__=safe\r\n";
+    const snapshot = await canonicalizeEnvSnapshot(source);
+    const values = decodeCanonicalSnapshot(snapshot.canonicalText);
+    expect(values).toEqual({ A: "b64:YWJj", B: "  雪=🌊  ", C: "one\ntwo", D: "x # y  ", E: "", ["__proto__"]: "safe" });
+    expect(await canonicalizeEnvSnapshot(formatEnvText(values))).toEqual(snapshot);
+    expect(decodeCanonicalSnapshot("\n")).toEqual({});
+  });
+
+  it.each(["A=again", "bad key=hidden", "B=\"hidden", "B='hidden' extra", "B=\"\\ud800\""])(
+    "reports only the source line for malformed input", (line) => {
+      expect(() => parseEnvText("A=first\n" + line)).toThrow(/^Invalid env line 2$/);
+    }
+  );
+
+  it.each(["", "B=2\nA=1\n", "A=x\nA=y\n", "A=b64:!\n", "A=b64:/w==\n", "A=b64:YQ==\n", "A=x=y\n", "A=x"])(
+    "rejects noncanonical bytes", text => expect(() => decodeCanonicalSnapshot(text)).toThrow(/Invalid env line/)
+  );
+  it("rejects other versions", () => expect(() => decodeCanonicalSnapshot("\n", 2)).toThrow("unsupported-version"));
 });

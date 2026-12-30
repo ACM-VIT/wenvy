@@ -9,10 +9,8 @@ export const dataRoleSchema = z.enum(["none", "viewer", "editor", "admin", "owne
 export const branchOperationSchema = z.enum(["read", "write", "merge", "change-policy", "delete"]);
 
 export const consumeTokenRequestSchema = z.object({
-  token: z.string().min(16),
-  browserFingerprintHash: z.string().min(16).optional(),
-  ipAddress: z.string().optional()
-});
+  token: z.string().regex(/^[a-f0-9]{64}$/u)
+}).strict();
 
 export const pushIntentRequestSchema = z.object({
   expectedHead: z.string().min(1).nullable(),
@@ -66,3 +64,8 @@ export type PullRequest = z.infer<typeof pullRequestSchema>;
 export type ServiceAccountAuthorizeRequest = z.infer<typeof serviceAccountAuthorizeRequestSchema>;
 export type EnvelopeValidationRequest = z.infer<typeof envelopeValidationRequestSchema>;
 export type RotationRequest = z.infer<typeof rotationRequestSchema>;
+
+export const repositoryAccessResponseSchema = z.object({
+  pull: z.boolean(),
+  push: z.boolean()
+}).strict();

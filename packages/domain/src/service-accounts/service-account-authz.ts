@@ -37,17 +37,8 @@ export interface ServiceAccountAuthorizationDecision {
 export function authorizeServiceAccount(
   input: ServiceAccountAuthorizationInput
 ): ServiceAccountAuthorizationDecision {
-  if (input.token.status === "revoked" || input.token.revokedAt !== undefined) {
-    return { allowed: false, reason: "token-revoked" };
-  }
-
-  if (input.token.status === "suspended") {
-    return { allowed: false, reason: "token-suspended" };
-  }
-
-  if (input.token.expiresAt && Date.parse(input.token.expiresAt) <= input.now.getTime()) {
-    return { allowed: false, reason: "token-expired" };
-  }
+  const inactive = serviceAccountCredentialFailure(input.token, input.now);
+  if (inactive) return { allowed: false, reason: inactive };
 
   if (
     input.operation === "manage-membership" ||
@@ -66,6 +57,13 @@ export function authorizeServiceAccount(
   }
 
   return { allowed: true, reason: "allowed" };
+}
+
+export function serviceAccountCredentialFailure(token: ServiceAccountTokenPolicy, now: Date) {
+  if (token.status === "revoked" || token.revokedAt !== undefined) return "token-revoked";
+  if (token.status === "suspended") return "token-suspended";
+  if (token.expiresAt && Date.parse(token.expiresAt) <= now.getTime()) return "token-expired";
+  return null;
 }
 
 export function matchesAnyBranchPattern(

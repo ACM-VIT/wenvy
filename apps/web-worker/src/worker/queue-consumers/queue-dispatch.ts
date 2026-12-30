@@ -1,3 +1,4 @@
+import { sendLoginMail } from "./login-mail.js";
 import type { WorkerEnv } from "../worker-env.js";
 import {
   auditEventRecordFromMessage,
@@ -33,7 +34,7 @@ export async function dispatchQueue(
       await acknowledgeBatch(batch);
       return;
     case "wenvy-email-dev":
-      await acknowledgeBatch(batch);
+      await sendLoginMail(batch, env);
       return;
     case "wenvy-rotation-dev":
       await processRotationBatch(batch, env, options.rotationJobRepository ?? createRotationJobRepository(env));

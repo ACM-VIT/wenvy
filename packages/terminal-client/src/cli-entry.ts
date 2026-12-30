@@ -1,11 +1,14 @@
 #!/usr/bin/env node
+import { deviceToken, registerDeviceCommands } from "./devices.js";
+import { branchState, fingerprint } from "./branch-state.js";
+import { registerLocalCommands } from "./local-snapshot.js";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Command } from "commander";
-import type { PullRequest, PushCommitRequest, PushIntentRequest } from "@wenvy/contracts";
+import { opaqueIdSchema, repositoryAccessResponseSchema, type PullRequest, type PushCommitRequest, type PushIntentRequest } from "@wenvy/contracts";
 import {
   assertDataRole,
   canonicalizeEnvSnapshot,
@@ -81,7 +84,7 @@ program
 
 program
   .command("doctor")
-  .description("Check local config, token, and Worker API reachability")
+  .description("Check local config, connectivity, and repository access")
   .option("--remote-url <url>", "Worker API URL override")
   .option("--repo <repo>", "Repo ID override")
   .option("--branch <branch>", "Branch override")
@@ -185,35 +188,49 @@ program
       readonly outputFile?: string;
     }) => {
       const connection = await resolveConnectionOptions(options);
+      const cache = branchState(configDirectoryPath(), connection);
+      const state = await cache.read();
       const body: PullRequest = {
-        knownHead: parseOptionalNullableCliValue(options.knownHead)
+        knownHead: options.knownHead !== undefined ? parseRequiredNullableCliValue(options.knownHead)
+          : options.outputFile ? null : state.head
       };
       const response = await postJson(
         dataPlaneUrl(connection.remoteUrl, "/v1/repos", connection.repo, "branches", connection.branch, "pull"),
         body,
         connection.token
       );
-      if (options.outputFile) {
+      const status = readStringField(response, "status");
+      if (status === "empty") {
+        // An empty branch can still have an accepted push intent. Its fingerprint
+        // includes the expected head, so preserving it cannot reuse IDs for a new base.
+        if (state.head !== null) await cache.save({ ...state, head: null });
+      } else if (status === "up-to-date") {
+        if (readStringField(response, "headCommit") !== body.knownHead) throw new Error("unexpected remote head");
+      } else if (status !== "snapshot") {
+        throw new Error("unexpected pull result");
+      } else if (options.outputFile) {
         const snapshot = readSnapshotFromPullResponse(response);
-        if (snapshot) {
-          const ciphertext = await getBytes(
-            dataPlaneUrl(
-              connection.remoteUrl,
-              "/v1/repos",
-              connection.repo,
-              "branches",
-              connection.branch,
-              "blobs",
-              snapshot.commit
-            ),
-            connection.token
-          );
-          const actualSha256 = sha256Hex(ciphertext);
-          if (actualSha256 !== snapshot.ciphertextSha256 || ciphertext.byteLength !== snapshot.ciphertextSize) {
-            throw new Error("downloaded ciphertext does not match pull metadata");
-          }
-          await writeFile(options.outputFile, ciphertext);
+        if (!snapshot || snapshot.commit !== readStringField(response, "headCommit")) {
+          throw new Error("unexpected snapshot head");
         }
+        const ciphertext = await getBytes(
+          dataPlaneUrl(
+            connection.remoteUrl,
+            "/v1/repos",
+            connection.repo,
+            "branches",
+            connection.branch,
+            "blobs",
+            snapshot.commit
+          ),
+          connection.token
+        );
+        const actualSha256 = sha256Hex(ciphertext);
+        if (actualSha256 !== snapshot.ciphertextSha256 || ciphertext.byteLength !== snapshot.ciphertextSize) {
+          throw new Error("downloaded ciphertext does not match pull metadata");
+        }
+        await writeFile(options.outputFile, ciphertext, { mode: 0o600 });
+        await cache.save({ head: snapshot.commit });
       }
       process.stdout.write(`${JSON.stringify(response, null, 2)}\n`);
     }
@@ -227,7 +244,7 @@ program
   .option("--repo <repo>")
   .option("--branch <branch>")
   .option("--token <token>")
-  .option("--expected-head <id-or-null>", "Expected branch head", "null")
+  .option("--expected-head <id-or-null>", "Override the last confirmed branch head")
   .option("--commit-id <id>", "Commit ID; generated when omitted")
   .option("--idempotency-key <id>", "Idempotency key; generated when omitted")
   .option("--parent-commit-id <id-or-null>")
@@ -237,7 +254,7 @@ program
     async (
       ciphertextFile: string,
       options: ConnectionOptions & {
-        readonly expectedHead: string;
+        readonly expectedHead?: string;
         readonly commitId?: string;
         readonly idempotencyKey?: string;
         readonly parentCommitId?: string;
@@ -245,18 +262,38 @@ program
         readonly json?: boolean;
       }
     ) => {
+      for (const [flag, value] of [["--commit-id", options.commitId], ["--idempotency-key", options.idempotencyKey]]) {
+        if (value !== undefined && !opaqueIdSchema.safeParse(value).success) {
+          throw new Error(flag + " must contain 16 to 128 letters, digits, underscores or hyphens.");
+        }
+      }
       const connection = await resolveConnectionOptions(options);
-      const commitId = options.commitId ?? generateOpaqueId("commit");
-      const idempotencyKey = options.idempotencyKey ?? generateOpaqueId("idem");
+      const cache = branchState(configDirectoryPath(), connection);
+      const state = await cache.read();
+      const expectedHead = options.expectedHead ?? state.head ?? "null";
+      const bytes = await readFile(ciphertextFile);
+      const key = fingerprint([sha256Hex(bytes), expectedHead, options.parentCommitId,
+        options.repoKeyVersion, options.commitId, options.idempotencyKey]);
+      const pending = state.pending?.fingerprint === key ? state.pending : {
+        fingerprint: key,
+        commitId: options.commitId ?? generateOpaqueId("commit"),
+        idempotencyKey: options.idempotencyKey ?? generateOpaqueId("idem")
+      };
+      await cache.save({ head: state.head, pending });
+      const { commitId, idempotencyKey } = pending;
       const response = await pushCiphertext({
-        ...connection,
-        ciphertextFile,
-        expectedHead: options.expectedHead,
-        commitId,
-        idempotencyKey,
+        ...connection, ciphertextFile, expectedHead, commitId, idempotencyKey,
         repoKeyVersion: options.repoKeyVersion,
         ...(options.parentCommitId ? { parentCommitId: options.parentCommitId } : {})
-      });
+      }, bytes);
+      const status = readStringField(response, "status");
+      if ((status !== "committed" && status !== "duplicate") || readStringField(response, "commit") !== commitId) {
+        throw new Error("unexpected commit response");
+      }
+      if (readStringField(response, "headCommit") !== commitId) {
+        throw new Error("Push already committed but the branch moved. Pull and reconcile before pushing again.");
+      }
+      await cache.save({ head: commitId });
 
       if (options.json === true) {
         process.stdout.write(`${JSON.stringify(response, null, 2)}\n`);
@@ -303,7 +340,7 @@ program
         remoteUrl: options.remoteUrl,
         repo: options.repo,
         branch: options.branch,
-        token: readAuthToken(options.token),
+        token: readAuthToken(options.token, options.remoteUrl),
         ciphertextFile: options.ciphertextFile,
         expectedHead: options.expectedHead,
         commitId: options.commitId,
@@ -314,6 +351,9 @@ program
       process.stdout.write(`${JSON.stringify(response, null, 2)}\n`);
     }
   );
+
+registerDeviceCommands(program, defaultRemoteUrl);
+registerLocalCommands(program);
 
 try {
   if (process.argv.length <= 2) {
@@ -334,6 +374,7 @@ function formatBanner(): string {
     "TypeScript encrypted environment state on Cloudflare.",
     "",
     "  $ wenvy init --repo <repo-id>      Create .wenvy/config.json",
+    "  $ wenvy keys add                   Pair an SSH device, then run wenvy login",
     "  $ wenvy doctor                     Check config, token, and API health",
     "  $ wenvy snapshot .env              Canonicalize and hash a local env file",
     "  $ wenvy push snapshot.enc          Push encrypted snapshot bytes",
@@ -539,7 +580,6 @@ async function runDoctor(options: ConnectionOptions & { readonly skipNetwork?: b
   let ok = true;
   const config = await readProjectConfig();
   const detected = detectGitProjectDefaults();
-  const token = readOptionalAuthToken(options.token);
 
   if (config) {
     lines.push(`[ok] config found: ${projectConfigPath()}`);
@@ -561,40 +601,81 @@ async function runDoctor(options: ConnectionOptions & { readonly skipNetwork?: b
   }
   lines.push(`[ok] branch: ${branch}`);
 
+  const token = readOptionalAuthToken(options.token) ?? deviceToken(remoteUrl);
   if (token) {
     lines.push("[ok] token: found");
   } else {
     ok = false;
-    lines.push("[fail] token missing: add WENVY_TOKEN=<token> to .env");
+    lines.push("[fail] token missing: run wenvy login or add WENVY_TOKEN=<token> to .env");
   }
 
-  if (options.skipNetwork === true) {
-    lines.push("[skip] remote health: skipped by --skip-network");
+  if (options.skipNetwork) {
+    lines.push("[skip] remote health and repository authorization");
   } else {
     const health = await fetchHealth(remoteUrl);
-    if (health.ok) {
-      lines.push(`[ok] remote health: ${remoteUrl}/health`);
-    } else {
+    if (!health.ok) {
       ok = false;
       lines.push(`[fail] remote health: ${health.reason}`);
+      lines.push("[skip] repository authorization: API unreachable");
+    } else {
+      lines.push("[ok] remote health: API reachable");
+      if (token && repo && repo !== "repo_demo_replace_me") {
+        ok = await reportRepositoryAccess(lines, remoteUrl, repo, branch, token) && ok;
+      } else {
+        lines.push("[skip] repository authorization: token and repository required");
+      }
     }
   }
 
   lines.push("");
-  lines.push(ok ? "Ready." : "Not ready yet. Fix the failed checks above, then rerun wenvy doctor.");
+  lines.push(ok ? (options.skipNetwork ? "Local checks passed." : "Ready.") : "Not ready yet. Fix the failed checks above, then rerun wenvy doctor.");
   lines.push("");
   return { ok, output: lines.join("\n") };
 }
 
+async function reportRepositoryAccess(lines: string[], remoteUrl: string, repo: string, branch: string, token: string) {
+  const origin = new URL(remoteUrl);
+  if (origin.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(origin.hostname)) {
+    lines.push("[fail] repository authorization: use an HTTPS API URL");
+    return false;
+  }
+  try {
+    const url = dataPlaneUrl(remoteUrl, "/v1/repos", repo, "branches", branch, "access");
+    const response = await fetch(url, {
+      headers: authHeaders(token, { accept: "application/json" }),
+      redirect: "error",
+      signal: AbortSignal.timeout(5000)
+    });
+    if (response.status === 401) {
+      lines.push("[fail] credential rejected: sign in again or use an active, unexpired service token");
+      return false;
+    }
+    if (!response.ok) {
+      lines.push(`[fail] authorization check returned HTTP ${response.status}`);
+      return false;
+    }
+
+    const access = repositoryAccessResponseSchema.parse(await response.json());
+    lines.push("[ok] credential: valid");
+    if (access.pull) lines.push("[ok] pull: allowed");
+    else lines.push("[fail] pull: denied. Check the repository ID, branch name and token scope or team role.");
+    lines.push(access.push ? "[ok] push: allowed" : "[info] push: denied");
+    return access.pull;
+  } catch {
+    lines.push("[fail] repository authorization: no valid response from API");
+    return false;
+  }
+}
+
 async function fetchHealth(remoteUrl: string): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
   try {
-    const response = await fetch(`${remoteUrl}/health`);
+    const response = await fetch(remoteUrl + "/health", { redirect: "error", signal: AbortSignal.timeout(5000) });
     if (!response.ok) {
-      return { ok: false, reason: `${remoteUrl}/health returned HTTP ${response.status}` };
+      return { ok: false, reason: "API returned HTTP " + response.status };
     }
     return { ok: true };
-  } catch (error) {
-    return { ok: false, reason: error instanceof Error ? error.message : "unknown network error" };
+  } catch {
+    return { ok: false, reason: "API request failed" };
   }
 }
 
@@ -618,7 +699,7 @@ async function resolveConnectionOptions(options: ConnectionOptions): Promise<{
     remoteUrl,
     repo,
     branch,
-    token: readAuthToken(options.token)
+    token: readAuthToken(options.token, remoteUrl)
   };
 }
 
@@ -703,8 +784,8 @@ interface PushCiphertextInput {
   readonly parentCommitId?: string;
 }
 
-async function pushCiphertext(input: PushCiphertextInput): Promise<unknown> {
-  const ciphertext = await readFile(input.ciphertextFile);
+async function pushCiphertext(input: PushCiphertextInput, bytes?: Buffer): Promise<unknown> {
+  const ciphertext = bytes ?? await readFile(input.ciphertextFile);
   const ciphertextSha256 = sha256Hex(ciphertext);
   const expectedHead = parseRequiredNullableCliValue(input.expectedHead);
   const parentCommitId = parseOptionalNullableCliValue(input.parentCommitId) ?? expectedHead;
@@ -805,10 +886,10 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function readAuthToken(cliToken: string | undefined): string {
-  const token = readOptionalAuthToken(cliToken);
+function readAuthToken(cliToken: string | undefined, remote: string): string {
+  const token = readOptionalAuthToken(cliToken) ?? deviceToken(remote);
   if (!token) {
-    throw new Error("token is required; pass --token, set WENVY_TOKEN, or add WENVY_TOKEN=<token> to .env");
+    throw new Error("token is required; run wenvy login, pass --token, set WENVY_TOKEN, or add WENVY_TOKEN=<token> to .env");
   }
   return token;
 }
@@ -887,6 +968,7 @@ function authHeaders(token: string, headers: Record<string, string>): Record<str
 
 async function postJson(url: string, body: unknown, token: string): Promise<unknown> {
   const response = await fetch(url, {
+    redirect: "error",
     method: "POST",
     headers: authHeaders(token, {
       "content-type": "application/json"
@@ -903,6 +985,7 @@ async function putBytes(
   token: string
 ): Promise<unknown> {
   const response = await fetch(url, {
+    redirect: "error",
     method: "PUT",
     headers: authHeaders(token, headers),
     body: toArrayBuffer(body)
@@ -913,6 +996,9 @@ async function putBytes(
 async function readJsonResponse(response: Response): Promise<unknown> {
   const text = await response.text();
   const payload = text.length > 0 ? (JSON.parse(text) as unknown) : null;
+  if (response.status === 409 && readOptionalStringField(payload, "status") === "conflict") {
+    throw new Error("Branch changed. Pull to a separate file and reconcile your changes before pushing again.");
+  }
   if (!response.ok) {
     const message =
       payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
@@ -974,6 +1060,7 @@ function readSnapshotFromPullResponse(payload: unknown): PullSnapshot | null {
 
 async function getBytes(url: string, token: string): Promise<Uint8Array> {
   const response = await fetch(url, {
+    redirect: "error",
     method: "GET",
     headers: authHeaders(token, {})
   });

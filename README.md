@@ -23,6 +23,9 @@ pnpm cloudflare:plan
 
 ## Demo Quickstart
 
+See [organization, invitation and repository setup](docs/management.md) to obtain a repository ID.
+For personal access, follow [CLI device sign-in](docs/cli-devices.md). CI can continue using service tokens.
+
 ```bash
 npm install -g wenvy
 wenvy init --repo <repo-id> --branch main

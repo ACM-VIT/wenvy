@@ -18,7 +18,8 @@
 	},
 	"triggers": {
 		"crons": [
-			"0 */6 * * *"
+			"0 */6 * * *",
+			"*/5 * * * *"
 		]
 	},
 	"durable_objects": {
@@ -115,7 +116,7 @@
 			{
 				"queue": "wenvy-email-dev",
 				"max_batch_size": 25,
-				"max_batch_timeout": 10
+				"max_batch_timeout": 1
 			},
 			{
 				"queue": "wenvy-rotation-dev",
