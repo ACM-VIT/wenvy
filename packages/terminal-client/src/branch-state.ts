@@ -1,3 +1,4 @@
+import { opaqueIdSchema } from "@wenvy/contracts";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -23,10 +24,13 @@ export function branchState(root: string, { remoteUrl, repo, branch }: Scope) {
     }
     try {
       const state = JSON.parse(raw) as State;
-      const id = (s: string) => typeof s === "string" && /^[a-zA-Z0-9_-]{16,128}$/u.test(s);
-      if (state.head !== null && !id(state.head)) throw Error();
-      const p = state.pending;
-      if (p !== undefined && (!id(p.commitId) || !id(p.idempotencyKey) || !id(p.fingerprint))) throw Error();
+      const validId = (value: unknown) => opaqueIdSchema.safeParse(value).success;
+      if (state.head !== null && !validId(state.head)) throw Error();
+      const pending = state.pending;
+      // Older clients could save rejected push flags without changing the confirmed head.
+      if (!pending || !validId(pending.commitId) || !validId(pending.idempotencyKey) || !validId(pending.fingerprint)) {
+        return { head: state.head };
+      }
       return state;
     } catch {
       throw new Error("Invalid branch cache. Move the cache aside and pull before pushing.");
