@@ -1,3 +1,4 @@
+import { cleanExpiredDevices } from "./persistence/postgres/devices.js";
 import { createHonoApp } from "./hono-app.js";
 import { AuthTokenCoordinator } from "./durable-objects/auth-token-coordinator.js";
 import { GithubDeliveryCoordinator } from "./durable-objects/github-delivery-coordinator.js";
@@ -25,6 +26,7 @@ export default {
     return dispatchQueue(batch, env, ctx);
   },
   async scheduled(_event: ScheduledEvent, env: WorkerEnv): Promise<void> {
+    await cleanExpiredDevices(env.WENVY_DB.connectionString);
     await env.ENVELOPE_CHECK_QUEUE.send({
       scopeType: "team",
       scopeId: "scheduled-envelope-check",

@@ -1,4 +1,5 @@
 // Run only with the disposable local stack described in docs/web-sign-in.md.
+import { testCliDevice } from "./cli-device.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -82,6 +83,7 @@ try {
     return response.json();
   }, { url: api + "/v1/manage/" + path, body });
   const org = await manage("organizations", { name: "Browser test", slug: crypto.randomUUID() });
+  if (process.env.WENVY_TEST_CLI_ORIGIN) await testCliDevice(first, manage, org.id, process.env.WENVY_TEST_CLI_ORIGIN);
   await manage("invitations", { organizationId: org.id, email: recipient, role: "member" });
   const deadline = Date.now() + 30000;
   let invitation;

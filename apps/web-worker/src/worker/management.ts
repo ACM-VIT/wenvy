@@ -17,7 +17,7 @@ import {
 } from "./persistence/postgres/repo-metadata-repository.js";
 import type { WorkerEnv } from "./worker-env.js";
 
-async function manage(c: WebContext, action: string, target: AuditTarget,
+export async function manage(c: WebContext, action: string, target: AuditTarget,
   run: (actor: Actor) => Promise<object>) {
   const hash = await sessionHash(c);
   if (!hash) return c.json({ error: "signed-out" }, 401);

@@ -23,7 +23,7 @@ export interface AuditTarget {
   metadata?: Record<string, unknown>;
 }
 
-export async function audit(actor: Actor, action: string, target: AuditTarget, result: "success" | "denied" | "failed") {
+export async function audit(actor: Pick<Actor, "db" | "userId">, action: string, target: AuditTarget, result: "success" | "denied" | "failed") {
   await actor.db.query(
     `INSERT INTO audit_events(id, organization_id, actor_user_id, actor_type, action,
        target_type, target_id, result, metadata, created_at)

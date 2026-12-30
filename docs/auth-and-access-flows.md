@@ -33,6 +33,8 @@ Onboarding state options:
 
 ## 3. SSH CLI Login Flow
 
+The current CLI uses [OpenSSH signatures over HTTPS](cli-devices.md). The following SSH transport flow is a proposed alternative.
+
 1. CLI opens SSH connection.
 2. Server validates SSH signature challenge against stored public key fingerprint.
 3. Server resolves user and evaluates account status.

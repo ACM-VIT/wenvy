@@ -1,3 +1,4 @@
+import { Devices } from "./Devices";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { dashboardApiBaseUrl } from "../api-client";
 
@@ -126,6 +127,7 @@ export function Account({ onChange }: { onChange: () => void }) {
       {error && <p role="alert" className="sync__error">{error}</p>}
       {busy && <p role="status" className="sync__note">Checking your session…</p>}
       {account && <AcceptInvitation key={account.current} />}
+      {account && <Devices key={"devices-" + account.current} />}
       {account ? (
         <section className="sync">
           <div className="sync__head">

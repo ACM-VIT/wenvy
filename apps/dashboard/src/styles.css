@@ -266,3 +266,6 @@ a:hover{ color:var(--ember); }
 .device div{ flex:1; min-width:0; }
 .device p{ color:var(--paper-dim); font-size:12px; line-height:1.6; margin-top:6px; }
 .account button:focus-visible{ outline:2px solid var(--ember); outline-offset:4px; }
+.account .sync .email-form{ margin:16px 0; }
+.device-fingerprint{ width:100%; overflow-wrap:anywhere; line-height:1.6; }
+.device b{ overflow-wrap:anywhere; }

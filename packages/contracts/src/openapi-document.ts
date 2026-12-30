@@ -1,3 +1,4 @@
+import * as devices from "./devices.js";
 import { z } from "zod";
 import { consumeTokenRequestSchema } from "./http-contracts.js";
 import * as management from "./management.js";
@@ -55,6 +56,14 @@ function dashboardOperation(operationId: string, summary: string, body?: z.ZodTy
       "application/json": { schema: z.toJSONSchema(body, { io: "input" }) }
     } } }),
     responses: { "200": { description: summary }, ...errorResponses }
+  };
+}
+
+function cliOperation(operationId: string, summary: string, authenticated: boolean, body?: z.ZodType): OpenApiOperation {
+  return {
+    ...dashboardOperation(operationId, summary, body),
+    security: authenticated ? [{ bearerAuth: [] }] : [],
+    responses: { "200": { description: summary }, "429": jsonResponse("ErrorResponse"), ...errorResponses }
   };
 }
 
@@ -339,6 +348,31 @@ export const openApiDocument = {
           "500": jsonResponse("ErrorResponse")
         }
       }
+    },
+    "/v1/cli/challenges": {
+      post: cliOperation("issueDeviceChallenge", "Issue a single-use device challenge", false, devices.deviceChallenge)
+    },
+    "/v1/cli/prove": {
+      post: cliOperation("proveDeviceKey", "Exchange an SSH signature for pairing or sign-in", false, devices.deviceProof)
+    },
+    "/v1/cli/devices": {
+      get: cliOperation("listCliDevices", "List active and revoked devices", true)
+    },
+    "/v1/cli/devices/revoke": {
+      post: cliOperation("revokeCliDevice", "Revoke a registered key and its sessions", true, devices.deviceFingerprint)
+    },
+    "/v1/cli/logout": {
+      post: cliOperation("endCliSession", "End the current CLI session", true)
+    },
+    "/v1/manage/devices": {
+      get: dashboardOperation("listDevices", "List the current user's devices"),
+      post: dashboardOperation("confirmDevice", "Confirm the verified key fingerprint", devices.confirmDevice)
+    },
+    "/v1/manage/devices/preview": {
+      post: dashboardOperation("previewDevice", "Check a pairing code and fingerprint", devices.deviceCode)
+    },
+    "/v1/manage/devices/revoke": {
+      post: dashboardOperation("revokeDevice", "Revoke a lost device", devices.deviceFingerprint)
     },
     "/v1/manage/organizations": {
       get: dashboardOperation("listOrganizations", "List my organizations"),

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { deviceToken, registerDeviceCommands } from "./devices.js";
 import { branchState, fingerprint } from "./branch-state.js";
 import { registerLocalCommands } from "./local-snapshot.js";
 import { spawnSync } from "node:child_process";
@@ -332,7 +333,7 @@ program
         remoteUrl: options.remoteUrl,
         repo: options.repo,
         branch: options.branch,
-        token: readAuthToken(options.token),
+        token: readAuthToken(options.token, options.remoteUrl),
         ciphertextFile: options.ciphertextFile,
         expectedHead: options.expectedHead,
         commitId: options.commitId,
@@ -344,6 +345,7 @@ program
     }
   );
 
+registerDeviceCommands(program, defaultRemoteUrl);
 registerLocalCommands(program);
 
 try {
@@ -365,6 +367,7 @@ function formatBanner(): string {
     "TypeScript encrypted environment state on Cloudflare.",
     "",
     "  $ wenvy init --repo <repo-id>      Create .wenvy/config.json",
+    "  $ wenvy keys add                   Pair an SSH device, then run wenvy login",
     "  $ wenvy doctor                     Check config, token, and API health",
     "  $ wenvy snapshot .env              Canonicalize and hash a local env file",
     "  $ wenvy push snapshot.enc          Push encrypted snapshot bytes",
@@ -570,7 +573,6 @@ async function runDoctor(options: ConnectionOptions & { readonly skipNetwork?: b
   let ok = true;
   const config = await readProjectConfig();
   const detected = detectGitProjectDefaults();
-  const token = readOptionalAuthToken(options.token);
 
   if (config) {
     lines.push(`[ok] config found: ${projectConfigPath()}`);
@@ -592,11 +594,11 @@ async function runDoctor(options: ConnectionOptions & { readonly skipNetwork?: b
   }
   lines.push(`[ok] branch: ${branch}`);
 
-  if (token) {
+  if (readOptionalAuthToken(options.token) ?? deviceToken(remoteUrl)) {
     lines.push("[ok] token: found");
   } else {
     ok = false;
-    lines.push("[fail] token missing: add WENVY_TOKEN=<token> to .env");
+    lines.push("[fail] token missing: run wenvy login or add WENVY_TOKEN=<token> to .env");
   }
 
   if (options.skipNetwork === true) {
@@ -649,7 +651,7 @@ async function resolveConnectionOptions(options: ConnectionOptions): Promise<{
     remoteUrl,
     repo,
     branch,
-    token: readAuthToken(options.token)
+    token: readAuthToken(options.token, remoteUrl)
   };
 }
 
@@ -836,10 +838,10 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function readAuthToken(cliToken: string | undefined): string {
-  const token = readOptionalAuthToken(cliToken);
+function readAuthToken(cliToken: string | undefined, remote: string): string {
+  const token = readOptionalAuthToken(cliToken) ?? deviceToken(remote);
   if (!token) {
-    throw new Error("token is required; pass --token, set WENVY_TOKEN, or add WENVY_TOKEN=<token> to .env");
+    throw new Error("token is required; run wenvy login, pass --token, set WENVY_TOKEN, or add WENVY_TOKEN=<token> to .env");
   }
   return token;
 }
@@ -918,6 +920,7 @@ function authHeaders(token: string, headers: Record<string, string>): Record<str
 
 async function postJson(url: string, body: unknown, token: string): Promise<unknown> {
   const response = await fetch(url, {
+    redirect: "error",
     method: "POST",
     headers: authHeaders(token, {
       "content-type": "application/json"
@@ -934,6 +937,7 @@ async function putBytes(
   token: string
 ): Promise<unknown> {
   const response = await fetch(url, {
+    redirect: "error",
     method: "PUT",
     headers: authHeaders(token, headers),
     body: toArrayBuffer(body)
@@ -1008,6 +1012,7 @@ function readSnapshotFromPullResponse(payload: unknown): PullSnapshot | null {
 
 async function getBytes(url: string, token: string): Promise<Uint8Array> {
   const response = await fetch(url, {
+    redirect: "error",
     method: "GET",
     headers: authHeaders(token, {})
   });

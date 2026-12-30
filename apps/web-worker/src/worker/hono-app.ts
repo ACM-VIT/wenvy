@@ -1,3 +1,5 @@
+import { registerDevices } from "./devices.js";
+import { authorizeDevice } from "./persistence/postgres/devices.js";
 import { registerManagement } from "./management.js";
 import type { SessionStore } from "./persistence/postgres/web-sessions.js";
 import { registerMagicLinks } from "./magic-link.js";
@@ -43,10 +45,13 @@ interface HonoAppOptions {
   readonly serviceAccountTokenRepository?: ServiceAccountTokenRepository;
 }
 
-interface AuthorizedServiceAccount {
-  readonly tokenId: string;
-  readonly serviceAccountId: string;
-  readonly organizationId: string | null;
+type SyncActor =
+  | { actorType: "service-account"; actorServiceAccountId: string; organizationId?: string }
+  | { actorType: "user"; actorUserId: string; organizationId: string; deviceId: string };
+
+function auditIdentity(actor: SyncActor) {
+  if (actor.actorType === "service-account") return actor;
+  return { actorType: actor.actorType, actorUserId: actor.actorUserId, organizationId: actor.organizationId };
 }
 
 interface SnapshotCommit {
@@ -97,11 +102,12 @@ export function createHonoApp(options: HonoAppOptions = {}): Hono<AppBindings> {
 
   registerMagicLinks(app, options.sessions);
   registerManagement(app);
+  registerDevices(app);
 
   app.post("/v1/repos/:repoId/branches/:branch/push/intent", async (context) => {
     const repoId = context.req.param("repoId");
     const branch = context.req.param("branch");
-    await requireServiceAccountAuthorization(context, options, {
+    await requireSyncAuthorization(context, options, {
       repoId,
       branch,
       operation: "push",
@@ -124,7 +130,7 @@ export function createHonoApp(options: HonoAppOptions = {}): Hono<AppBindings> {
   app.post("/v1/repos/:repoId/branches/:branch/push/commit", async (context) => {
     const repoId = context.req.param("repoId");
     const branch = context.req.param("branch");
-    const actor = await requireServiceAccountAuthorization(context, options, {
+    const actor = await requireSyncAuthorization(context, options, {
       repoId,
       branch,
       operation: "push",
@@ -166,13 +172,12 @@ export function createHonoApp(options: HonoAppOptions = {}): Hono<AppBindings> {
       if (decision.status === "committed" && decision.commit) {
         await context.env.AUDIT_QUEUE.send({
           action: "branch.push.committed",
-          actorType: "service-account",
-          ...(actor.organizationId ? { organizationId: actor.organizationId } : {}),
-          actorServiceAccountId: actor.serviceAccountId,
+          ...auditIdentity(actor),
           result: "success",
           targetType: "repo-branch",
           targetId: `${repoId}:${branch}`,
           metadata: {
+            ...(actor.actorType === "user" && { deviceId: actor.deviceId }),
             repoId,
             branch,
             commit: decision.commit,
@@ -191,7 +196,7 @@ export function createHonoApp(options: HonoAppOptions = {}): Hono<AppBindings> {
   app.post("/v1/repos/:repoId/branches/:branch/pull", async (context) => {
     const repoId = context.req.param("repoId");
     const branch = context.req.param("branch");
-    const actor = await requireServiceAccountAuthorization(context, options, {
+    const actor = await requireSyncAuthorization(context, options, {
       repoId,
       branch,
       operation: "pull",
@@ -212,13 +217,12 @@ export function createHonoApp(options: HonoAppOptions = {}): Hono<AppBindings> {
     if (response.ok) {
       await context.env.AUDIT_QUEUE.send({
         action: "branch.pull",
-        actorType: "service-account",
-        ...(actor.organizationId ? { organizationId: actor.organizationId } : {}),
-        actorServiceAccountId: actor.serviceAccountId,
+        ...auditIdentity(actor),
         result: "success",
         targetType: "repo-branch",
         targetId: `${repoId}:${branch}`,
         metadata: {
+          ...(actor.actorType === "user" && { deviceId: actor.deviceId }),
           repoId,
           branch
         },
@@ -233,7 +237,7 @@ export function createHonoApp(options: HonoAppOptions = {}): Hono<AppBindings> {
     const repoId = context.req.param("repoId");
     const branch = context.req.param("branch");
     const commitId = context.req.param("commitId");
-    await requireServiceAccountAuthorization(context, options, {
+    await requireSyncAuthorization(context, options, {
       repoId,
       branch,
       operation: "pull",
@@ -299,7 +303,7 @@ export function createHonoApp(options: HonoAppOptions = {}): Hono<AppBindings> {
     if (!repoId || !branch) {
       throw jsonHttpException(400, "invalid-request", "x-wenvy-repo-id and x-wenvy-branch are required");
     }
-    await requireServiceAccountAuthorization(context, options, {
+    await requireSyncAuthorization(context, options, {
       repoId,
       branch,
       operation: "push",
@@ -431,7 +435,7 @@ function isAllowedDashboardOrigin(origin: string): string | undefined {
   return undefined;
 }
 
-async function requireServiceAccountAuthorization(
+async function requireSyncAuthorization(
   context: AppContext,
   options: HonoAppOptions,
   input: {
@@ -440,13 +444,20 @@ async function requireServiceAccountAuthorization(
     readonly operation: Extract<ServiceAccountOperation, "pull" | "push">;
     readonly action: string;
   }
-): Promise<AuthorizedServiceAccount> {
+): Promise<SyncActor> {
   const token = readBearerToken(context.req.header("Authorization"));
   if (!token) {
     throw jsonHttpException(401, "unauthorized", "bearer token is required");
   }
 
   if (input.operation === "push") branchName.parse(input.branch);
+  if (/^wd1_[a-f0-9]{64}$/u.test(token)) {
+    if (new URL(context.req.url).protocol !== "https:") throw jsonHttpException(403, "forbidden", "HTTPS required");
+    const actor = await authorizeDevice(context.env.WENVY_DB.connectionString, token, input);
+    if (actor === null) throw jsonHttpException(401, "unauthorized", "device login required");
+    if (!actor) throw jsonHttpException(403, "forbidden", "device access denied");
+    return { actorType: "user", actorUserId: actor.userId, organizationId: actor.organizationId, deviceId: actor.deviceId };
+  }
   const repository = options.serviceAccountTokenRepository ?? createServiceAccountTokenRepository(context.env);
   const record = await repository.findByTokenHash({
     tokenHash: await sha256Hex(token),
@@ -479,9 +490,9 @@ async function requireServiceAccountAuthorization(
   });
 
   return {
-    tokenId: record.tokenId,
-    serviceAccountId: record.serviceAccountId,
-    organizationId: record.organizationId
+    actorType: "service-account",
+    actorServiceAccountId: record.serviceAccountId,
+    ...(record.organizationId && { organizationId: record.organizationId })
   };
 }
 
