@@ -71,4 +71,11 @@ describe("HTTP contracts regression", () => {
       expect(operation.responses).toHaveProperty("500");
     }
   });
+  it("documents the JSON request required to cancel a login", () => {
+    expect(openApiDocument.paths["/v1/auth/magic-link/cancel"].post.requestBody).toMatchObject({
+      required: true,
+      content: { "application/json": { schema: { type: "object" } } }
+    });
+  });
+
 });

@@ -389,7 +389,10 @@ export const openApiDocument = {
       post: dashboardOperation("changeRole", "Change an organization or team role", management.changeRole)
     },
     "/v1/manage/invitations": {
-      post: dashboardOperation("issueInvitation", "Email a scoped invitation code", management.issueInvitation)
+      post: {
+        ...dashboardOperation("issueInvitation", "Email a scoped invitation code", management.issueInvitation),
+        responses: { "200": { description: "Invitation created" }, "429": jsonResponse("ErrorResponse"), ...errorResponses }
+      }
     },
     "/v1/manage/invitations/accept": {
       post: dashboardOperation("acceptInvitation", "Redeem a code for the signed-in address", consumeTokenRequestSchema)
@@ -424,6 +427,10 @@ export const openApiDocument = {
     "/v1/auth/magic-link/cancel": {
       post: {
         operationId: "cancelMagicLink", summary: "Clear the pending browser login",
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: { type: "object", additionalProperties: false } } }
+        },
         responses: { "200": { description: "Cancelled" }, ...errorResponses }
       }
     },

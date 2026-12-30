@@ -2,7 +2,7 @@ import type { Client } from "pg";
 import { compareDataRoles, maxDataRole, type DataRole } from "@wenvy/domain";
 
 export class AccessError extends Error {
-  constructor(readonly status: 403 | 409, message: string) { super(message); }
+  constructor(readonly status: 403 | 409 | 429, message: string) { super(message); }
 }
 
 export interface Scope {

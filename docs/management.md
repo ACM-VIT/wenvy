@@ -27,7 +27,10 @@ non-owner roles in their scope. Only owners can grant or change ownership. Each 
 retain a local owner.
 
 The recipient signs in with the invited address and enters the emailed code under **Account**
-within seven days. The email queue carries the one-time code. PostgreSQL stores its hash.
+within seven days. The invitation stores a hash of the code. Pending delivery stores
+the code until it reaches the email queue or the invitation expires. The Worker retries
+pending delivery every five minutes. Invitation sends return 429 after 30 requests per
+sender or five per recipient in a ten-minute window.
 Issuing an invitation returns an ID for cancellation. Acceptance rechecks the issuer's authority
 and an existing membership cannot be overwritten. A first team invitation also grants basic
 organization membership. Use the role endpoint to change an existing member's access.
@@ -78,7 +81,8 @@ SELECT repo_id FROM (
 EXCEPT SELECT id FROM repos;
 ~~~
 
-Confirm each ID and primary team with the maintainer. Leave disputed IDs out of `repos`.
+Apply `0007a-invitation-delivery.sql` before assigning legacy IDs. It allows older short
+IDs such as `git_acm_wenvy`. Confirm each ID and primary team with the maintainer. Leave disputed IDs out of `repos`.
 An unmapped ID has no web or sync access. Use psql variables for each verified assignment
 and confirm exactly one row was inserted. Use the original ID verbatim.
 
