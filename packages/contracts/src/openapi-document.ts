@@ -49,6 +49,7 @@ export const openApiDocument = {
   },
   components: {
     securitySchemes: {
+      webSession: { type: "apiKey", in: "cookie", name: "__Host-wenvy-session" },
       bearerAuth: {
         type: "http",
         scheme: "bearer"
@@ -200,13 +201,19 @@ export const openApiDocument = {
         },
         additionalProperties: false
       },
+      RevokeSession: {
+        type: "object", required: ["target"], additionalProperties: false,
+        properties: { target: { oneOf: [{ enum: ["current", "all"] }, { type: "string", format: "uuid" }] } }
+      },
+      MagicLinkRequest: {
+        type: "object", required: ["email"], additionalProperties: false,
+        properties: { email: { type: "string", format: "email" } }
+      },
       ConsumeTokenRequest: {
         type: "object",
         required: ["token"],
         properties: {
-          token: { type: "string", minLength: 16 },
-          browserFingerprintHash: { type: "string", minLength: 16 },
-          ipAddress: { type: "string" }
+          token: { type: "string", pattern: "^[a-f0-9]{64}$" }
         },
         additionalProperties: false
       },
@@ -326,6 +333,38 @@ export const openApiDocument = {
         }
       }
     },
+    "/v1/auth/magic-link/cancel": {
+      post: {
+        operationId: "cancelMagicLink", summary: "Clear the pending browser login",
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: { type: "object", additionalProperties: false } } }
+        },
+        responses: { "200": { description: "Cancelled" }, ...errorResponses }
+      }
+    },
+    "/v1/auth/sessions": {
+      get: {
+        operationId: "listWebSessions", summary: "List the signed-in user's active devices", security: [{ webSession: [] }],
+        responses: { "200": { description: "Account email, current session ID and active sessions" }, ...errorResponses }
+      }
+    },
+    "/v1/auth/sessions/revoke": {
+      post: {
+        operationId: "revokeWebSessions", summary: "Revoke one session or sign out everywhere",
+        security: [{ webSession: [] }], requestBody: jsonContent("RevokeSession"),
+        responses: { "200": { description: "Sessions revoked" }, "404": jsonResponse("ErrorResponse"), ...errorResponses }
+      }
+    },
+    "/v1/auth/magic-link/request": {
+      post: {
+        operationId: "requestMagicLink",
+        summary: "Email a browser-bound sign-in link",
+        requestBody: jsonContent("MagicLinkRequest"),
+        responses: { "202": { description: "Sign-in email queued" }, "429": jsonResponse("ErrorResponse"),
+          "503": jsonResponse("ErrorResponse"), ...errorResponses }
+      }
+    },
     "/v1/auth/magic-link/consume": {
       post: {
         operationId: "consumeMagicLink",
@@ -333,6 +372,7 @@ export const openApiDocument = {
         requestBody: jsonContent("ConsumeTokenRequest"),
         responses: {
           "200": jsonResponse("ConsumeTokenResponse"),
+          "503": jsonResponse("ErrorResponse"),
           ...errorResponses
         }
       }

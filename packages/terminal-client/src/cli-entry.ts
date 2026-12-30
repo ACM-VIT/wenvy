@@ -1,11 +1,13 @@
 #!/usr/bin/env node
+import { branchState, fingerprint } from "./branch-state.js";
+import { registerLocalCommands } from "./local-snapshot.js";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Command } from "commander";
-import type { PullRequest, PushCommitRequest, PushIntentRequest } from "@wenvy/contracts";
+import { opaqueIdSchema, type PullRequest, type PushCommitRequest, type PushIntentRequest } from "@wenvy/contracts";
 import {
   assertDataRole,
   canonicalizeEnvSnapshot,
@@ -185,35 +187,49 @@ program
       readonly outputFile?: string;
     }) => {
       const connection = await resolveConnectionOptions(options);
+      const cache = branchState(configDirectoryPath(), connection);
+      const state = await cache.read();
       const body: PullRequest = {
-        knownHead: parseOptionalNullableCliValue(options.knownHead)
+        knownHead: options.knownHead !== undefined ? parseRequiredNullableCliValue(options.knownHead)
+          : options.outputFile ? null : state.head
       };
       const response = await postJson(
         dataPlaneUrl(connection.remoteUrl, "/v1/repos", connection.repo, "branches", connection.branch, "pull"),
         body,
         connection.token
       );
-      if (options.outputFile) {
+      const status = readStringField(response, "status");
+      if (status === "empty") {
+        // An empty branch can still have an accepted push intent. Its fingerprint
+        // includes the expected head, so preserving it cannot reuse IDs for a new base.
+        if (state.head !== null) await cache.save({ ...state, head: null });
+      } else if (status === "up-to-date") {
+        if (readStringField(response, "headCommit") !== body.knownHead) throw new Error("unexpected remote head");
+      } else if (status !== "snapshot") {
+        throw new Error("unexpected pull result");
+      } else if (options.outputFile) {
         const snapshot = readSnapshotFromPullResponse(response);
-        if (snapshot) {
-          const ciphertext = await getBytes(
-            dataPlaneUrl(
-              connection.remoteUrl,
-              "/v1/repos",
-              connection.repo,
-              "branches",
-              connection.branch,
-              "blobs",
-              snapshot.commit
-            ),
-            connection.token
-          );
-          const actualSha256 = sha256Hex(ciphertext);
-          if (actualSha256 !== snapshot.ciphertextSha256 || ciphertext.byteLength !== snapshot.ciphertextSize) {
-            throw new Error("downloaded ciphertext does not match pull metadata");
-          }
-          await writeFile(options.outputFile, ciphertext);
+        if (!snapshot || snapshot.commit !== readStringField(response, "headCommit")) {
+          throw new Error("unexpected snapshot head");
         }
+        const ciphertext = await getBytes(
+          dataPlaneUrl(
+            connection.remoteUrl,
+            "/v1/repos",
+            connection.repo,
+            "branches",
+            connection.branch,
+            "blobs",
+            snapshot.commit
+          ),
+          connection.token
+        );
+        const actualSha256 = sha256Hex(ciphertext);
+        if (actualSha256 !== snapshot.ciphertextSha256 || ciphertext.byteLength !== snapshot.ciphertextSize) {
+          throw new Error("downloaded ciphertext does not match pull metadata");
+        }
+        await writeFile(options.outputFile, ciphertext, { mode: 0o600 });
+        await cache.save({ head: snapshot.commit });
       }
       process.stdout.write(`${JSON.stringify(response, null, 2)}\n`);
     }
@@ -227,7 +243,7 @@ program
   .option("--repo <repo>")
   .option("--branch <branch>")
   .option("--token <token>")
-  .option("--expected-head <id-or-null>", "Expected branch head", "null")
+  .option("--expected-head <id-or-null>", "Override the last confirmed branch head")
   .option("--commit-id <id>", "Commit ID; generated when omitted")
   .option("--idempotency-key <id>", "Idempotency key; generated when omitted")
   .option("--parent-commit-id <id-or-null>")
@@ -237,7 +253,7 @@ program
     async (
       ciphertextFile: string,
       options: ConnectionOptions & {
-        readonly expectedHead: string;
+        readonly expectedHead?: string;
         readonly commitId?: string;
         readonly idempotencyKey?: string;
         readonly parentCommitId?: string;
@@ -245,18 +261,38 @@ program
         readonly json?: boolean;
       }
     ) => {
+      for (const [flag, value] of [["--commit-id", options.commitId], ["--idempotency-key", options.idempotencyKey]]) {
+        if (value !== undefined && !opaqueIdSchema.safeParse(value).success) {
+          throw new Error(flag + " must contain 16 to 128 letters, digits, underscores or hyphens.");
+        }
+      }
       const connection = await resolveConnectionOptions(options);
-      const commitId = options.commitId ?? generateOpaqueId("commit");
-      const idempotencyKey = options.idempotencyKey ?? generateOpaqueId("idem");
+      const cache = branchState(configDirectoryPath(), connection);
+      const state = await cache.read();
+      const expectedHead = options.expectedHead ?? state.head ?? "null";
+      const bytes = await readFile(ciphertextFile);
+      const key = fingerprint([sha256Hex(bytes), expectedHead, options.parentCommitId,
+        options.repoKeyVersion, options.commitId, options.idempotencyKey]);
+      const pending = state.pending?.fingerprint === key ? state.pending : {
+        fingerprint: key,
+        commitId: options.commitId ?? generateOpaqueId("commit"),
+        idempotencyKey: options.idempotencyKey ?? generateOpaqueId("idem")
+      };
+      await cache.save({ head: state.head, pending });
+      const { commitId, idempotencyKey } = pending;
       const response = await pushCiphertext({
-        ...connection,
-        ciphertextFile,
-        expectedHead: options.expectedHead,
-        commitId,
-        idempotencyKey,
+        ...connection, ciphertextFile, expectedHead, commitId, idempotencyKey,
         repoKeyVersion: options.repoKeyVersion,
         ...(options.parentCommitId ? { parentCommitId: options.parentCommitId } : {})
-      });
+      }, bytes);
+      const status = readStringField(response, "status");
+      if ((status !== "committed" && status !== "duplicate") || readStringField(response, "commit") !== commitId) {
+        throw new Error("unexpected commit response");
+      }
+      if (readStringField(response, "headCommit") !== commitId) {
+        throw new Error("Push already committed but the branch moved. Pull and reconcile before pushing again.");
+      }
+      await cache.save({ head: commitId });
 
       if (options.json === true) {
         process.stdout.write(`${JSON.stringify(response, null, 2)}\n`);
@@ -314,6 +350,8 @@ program
       process.stdout.write(`${JSON.stringify(response, null, 2)}\n`);
     }
   );
+
+registerLocalCommands(program);
 
 try {
   if (process.argv.length <= 2) {
@@ -703,8 +741,8 @@ interface PushCiphertextInput {
   readonly parentCommitId?: string;
 }
 
-async function pushCiphertext(input: PushCiphertextInput): Promise<unknown> {
-  const ciphertext = await readFile(input.ciphertextFile);
+async function pushCiphertext(input: PushCiphertextInput, bytes?: Buffer): Promise<unknown> {
+  const ciphertext = bytes ?? await readFile(input.ciphertextFile);
   const ciphertextSha256 = sha256Hex(ciphertext);
   const expectedHead = parseRequiredNullableCliValue(input.expectedHead);
   const parentCommitId = parseOptionalNullableCliValue(input.parentCommitId) ?? expectedHead;
@@ -913,6 +951,9 @@ async function putBytes(
 async function readJsonResponse(response: Response): Promise<unknown> {
   const text = await response.text();
   const payload = text.length > 0 ? (JSON.parse(text) as unknown) : null;
+  if (response.status === 409 && readOptionalStringField(payload, "status") === "conflict") {
+    throw new Error("Branch changed. Pull to a separate file and reconcile your changes before pushing again.");
+  }
   if (!response.ok) {
     const message =
       payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
