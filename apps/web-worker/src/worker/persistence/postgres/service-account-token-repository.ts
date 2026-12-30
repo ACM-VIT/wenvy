@@ -68,9 +68,12 @@ export class PostgresServiceAccountTokenRepository implements ServiceAccountToke
            sat.revoked_at AS token_revoked_at,
            sat.expires_at,
            sat.allowed_branches,
-           sat.capabilities
+           CASE WHEN r.archived_at IS NULL THEN sat.capabilities ELSE 'pull_only' END AS capabilities
          FROM service_account_tokens sat
          JOIN service_accounts sa ON sa.id = sat.service_account_id
+         JOIN repos r ON r.id = sat.scope_id AND r.organization_id::text = sa.organization_id
+         JOIN organizations o ON o.id = r.organization_id AND o.deleted_at IS NULL
+         JOIN teams t ON t.id = r.team_id AND t.deleted_at IS NULL
          WHERE sat.token_hash = $1
            AND sat.scope_type = 'repo'
            AND sat.scope_id = $2

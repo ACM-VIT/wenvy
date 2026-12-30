@@ -1,3 +1,6 @@
+import { registerManagement } from "./management.js";
+import type { SessionStore } from "./persistence/postgres/web-sessions.js";
+import { registerMagicLinks } from "./magic-link.js";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
@@ -5,7 +8,7 @@ import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError } from "zod";
 import {
-  consumeTokenRequestSchema,
+  branchName,
   envelopeValidationRequestSchema,
   openApiDocument,
   pullRequestSchema,
@@ -36,6 +39,7 @@ type AppBindings = {
 type AppContext = Context<AppBindings>;
 
 interface HonoAppOptions {
+  readonly sessions?: SessionStore;
   readonly serviceAccountTokenRepository?: ServiceAccountTokenRepository;
 }
 
@@ -62,6 +66,7 @@ export function createHonoApp(options: HonoAppOptions = {}): Hono<AppBindings> {
     "*",
     cors({
       origin: isAllowedDashboardOrigin,
+      credentials: true,
       allowMethods: ["GET", "POST", "PUT", "OPTIONS"],
       allowHeaders: [
         "authorization",
@@ -90,23 +95,8 @@ export function createHonoApp(options: HonoAppOptions = {}): Hono<AppBindings> {
 
   app.get("/openapi.json", (context) => context.json(openApiDocument));
 
-  app.post("/v1/auth/magic-link/consume", async (context) => {
-    const input = consumeTokenRequestSchema.parse(await context.req.json());
-    const tokenHash = await sha256Hex(input.token);
-    const id = context.env.AUTH_TOKEN_COORDINATOR.idFromName(tokenHash);
-    const stub = context.env.AUTH_TOKEN_COORDINATOR.get(id);
-
-    const response = await stub.fetch("https://auth-token-coordinator/consume", {
-      method: "POST",
-      body: JSON.stringify({
-        tokenHash,
-        browserFingerprintHash: input.browserFingerprintHash,
-        ipAddress: input.ipAddress ?? context.req.header("CF-Connecting-IP")
-      })
-    });
-
-    return response;
-  });
+  registerMagicLinks(app, options.sessions);
+  registerManagement(app);
 
   app.post("/v1/repos/:repoId/branches/:branch/push/intent", async (context) => {
     const repoId = context.req.param("repoId");
@@ -456,6 +446,7 @@ async function requireServiceAccountAuthorization(
     throw jsonHttpException(401, "unauthorized", "bearer token is required");
   }
 
+  if (input.operation === "push") branchName.parse(input.branch);
   const repository = options.serviceAccountTokenRepository ?? createServiceAccountTokenRepository(context.env);
   const record = await repository.findByTokenHash({
     tokenHash: await sha256Hex(token),

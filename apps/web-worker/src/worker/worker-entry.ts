@@ -1,3 +1,5 @@
+import { dispatchInvitationMail } from "./persistence/postgres/invitation-mail.js";
+import { PostgresSessions } from "./persistence/postgres/web-sessions.js";
 import { createHonoApp } from "./hono-app.js";
 import { AuthTokenCoordinator } from "./durable-objects/auth-token-coordinator.js";
 import { GithubDeliveryCoordinator } from "./durable-objects/github-delivery-coordinator.js";
@@ -24,11 +26,18 @@ export default {
   queue(batch: MessageBatch<unknown>, env: WorkerEnv, ctx: ExecutionContext): Promise<void> {
     return dispatchQueue(batch, env, ctx);
   },
-  async scheduled(_event: ScheduledEvent, env: WorkerEnv): Promise<void> {
-    await env.ENVELOPE_CHECK_QUEUE.send({
-      scopeType: "team",
-      scopeId: "scheduled-envelope-check",
-      requestedAt: new Date().toISOString()
-    });
+  async scheduled(event: ScheduledEvent, env: WorkerEnv): Promise<void> {
+    if (event.cron === "*/5 * * * *") {
+      await dispatchInvitationMail(env);
+      return;
+    }
+    await Promise.all([
+      new PostgresSessions(env.WENVY_DB.connectionString).pruneInactive(),
+      env.ENVELOPE_CHECK_QUEUE.send({
+        scopeType: "team",
+        scopeId: "scheduled-envelope-check",
+        requestedAt: new Date().toISOString()
+      })
+    ]);
   }
 };

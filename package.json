@@ -19,6 +19,8 @@
     "dashboard:dev": "pnpm --filter @wenvy/dashboard dev",
     "dashboard:preview": "pnpm --filter @wenvy/dashboard preview",
     "test": "vitest run",
+    "test:postgres": "bash tests/postgres/run.sh",
+    "test:browser": "node tests/browser/web-sign-in.mjs",
     "test:watch": "vitest",
     "worker:dev": "wrangler dev",
     "worker:deploy": "wrangler deploy",
@@ -27,6 +29,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260613.1",
     "@types/node": "^24.0.0",
+    "playwright": "^1.66.1",
     "tsx": "^4.20.3",
     "typescript": "^6.0.3",
     "vitest": "^4.1.8",

@@ -53,6 +53,9 @@ export interface WorkerEnv {
   readonly GITHUB_SYNC_QUEUE: Queue<GithubSyncMessage>;
   readonly AUDIT_QUEUE: Queue<AuditEventMessage>;
   readonly ENVELOPE_CHECK_QUEUE: Queue<EnvelopeCheckMessage>;
+  readonly RESEND_API_KEY?: string;
+  readonly LOGIN_FROM?: string;
+  readonly LOCAL_MAIL_SINK?: string;
   readonly EMAIL_QUEUE: Queue<unknown>;
   readonly ROTATION_QUEUE: Queue<RotationWorkflowParams>;
   readonly KEY_ROTATION_WORKFLOW: WorkflowBinding<RotationWorkflowParams>;
